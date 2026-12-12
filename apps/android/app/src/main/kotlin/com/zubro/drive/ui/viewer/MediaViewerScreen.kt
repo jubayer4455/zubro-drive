@@ -1,0 +1,256 @@
+package com.zubro.drive.ui.viewer
+
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.zubro.drive.data.db.MediaCategory
+import com.zubro.drive.data.db.VaultFile
+import com.zubro.drive.ui.common.formatBytes
+import com.zubro.drive.ui.theme.VaultCanvas
+import com.zubro.drive.ui.theme.VaultEmerald
+import com.zubro.drive.ui.theme.VaultSurface
+import com.zubro.drive.ui.theme.VaultTextMuted
+import com.zubro.drive.ui.theme.VaultTextPrimary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@Composable
+fun MediaViewerScreen(
+    file: VaultFile,
+    decryptedLocalFile: File?,
+    onClose: () -> Unit,
+    onExportToDownloads: (VaultFile, File) -> Unit,
+    onShareFile: (VaultFile, File) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = VaultCanvas
+    ) {
+        Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+            // Top bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(VaultSurface)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close")
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${formatBytes(file.sizeBytes)} · Decrypted in RAM/Private Cache",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        color = VaultEmerald
+                    )
+                }
+                if (decryptedLocalFile != null) {
+                    IconButton(onClick = { onExportToDownloads(file, decryptedLocalFile) }) {
+                        Icon(Icons.Outlined.Download, contentDescription = "Save to Downloads")
+                    }
+                    IconButton(onClick = { onShareFile(file, decryptedLocalFile) }) {
+                        Icon(Icons.Outlined.Share, contentDescription = "Share")
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (decryptedLocalFile == null) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator(color = VaultEmerald)
+                        Text("Downloading & decrypting AES-256-GCM chunks...", color = VaultTextMuted)
+                    }
+                } else {
+                    when (file.category) {
+                        MediaCategory.IMAGE -> ZoomableImagePreview(decryptedLocalFile)
+                        MediaCategory.VIDEO, MediaCategory.AUDIO -> Media3PlayerView(decryptedLocalFile)
+                        MediaCategory.DOCUMENT -> {
+                            if (file.mimeType.startsWith("text/") || file.name.endsWith(".json") || file.name.endsWith(".md")) {
+                                TextFilePreview(decryptedLocalFile)
+                            } else {
+                                GenericDecryptedCard(file, decryptedLocalFile, onExportToDownloads, onShareFile)
+                            }
+                        }
+                        else -> GenericDecryptedCard(file, decryptedLocalFile, onExportToDownloads, onShareFile)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomableImagePreview(localFile: File) {
+    val bmp by produceState<ImageBitmap?>(initialValue = null, key1 = localFile.absolutePath) {
+        value = withContext(Dispatchers.IO) {
+            BitmapFactory.decodeFile(localFile.absolutePath)?.asImageBitmap()
+        }
+    }
+
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    if (bmp == null) {
+        CircularProgressIndicator(color = VaultEmerald)
+    } else {
+        Image(
+            bitmap = bmp!!,
+            contentDescription = localFile.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                        scale = nextScale
+                        offset = if (nextScale > 1f) offset + pan else Offset.Zero
+                    }
+                }
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                }
+        )
+    }
+}
+
+@Composable
+private fun Media3PlayerView(localFile: File) {
+    val context = LocalContext.current
+    val player = remember(localFile.absolutePath) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(localFile)))
+            prepare()
+            playWhenReady = true
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose {
+            player.release()
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                this.player = player
+                useController = true
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+@Composable
+private fun TextFilePreview(localFile: File) {
+    val content by produceState(initialValue = "Loading...", key1 = localFile.absolutePath) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { localFile.readText().take(80_000) }.getOrElse { "Unable to read text file" }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Text(
+            text = content,
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = FontFamily.Monospace,
+            color = VaultTextPrimary
+        )
+    }
+}
+
+@Composable
+private fun GenericDecryptedCard(
+    file: VaultFile,
+    localFile: File,
+    onExport: (VaultFile, File) -> Unit,
+    onShare: (VaultFile, File) -> Unit
+) {
+    Column(
+        modifier = Modifier.padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(Icons.Outlined.LockOpen, contentDescription = null, tint = VaultEmerald, modifier = Modifier.size(48.dp))
+        Text(file.name, style = MaterialTheme.typography.titleLarge)
+        Text("Decrypted and verified (${formatBytes(localFile.length())})", color = VaultTextMuted)
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = { onExport(file, localFile) },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultCanvas)
+            ) {
+                Text("Save to Downloads")
+            }
+            OutlinedButton(onClick = { onShare(file, localFile) }, shape = RoundedCornerShape(12.dp)) {
+                Text("Open With / Share")
+            }
+        }
+    }
+}

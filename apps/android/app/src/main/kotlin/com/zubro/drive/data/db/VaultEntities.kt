@@ -1,0 +1,141 @@
+package com.zubro.drive.data.db
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class TelegramChunkRef(
+    val chunkIndex: Int,
+    val messageId: Long,
+    val remoteFileId: String = "",
+    val plainSizeBytes: Long,
+    val encryptedSizeBytes: Long
+)
+
+@Serializable
+data class VaultFolder(
+    val id: String,
+    val parentId: String? = null,
+    val name: String,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val isStarred: Boolean = false,
+    val isTrashed: Boolean = false,
+    val trashedAtMs: Long? = null
+)
+
+enum class MediaCategory {
+    IMAGE,
+    VIDEO,
+    AUDIO,
+    DOCUMENT,
+    ARCHIVE,
+    OTHER
+}
+
+@Serializable
+data class VaultFile(
+    val id: String,
+    val folderId: String? = null,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val sha256: String,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val isStarred: Boolean = false,
+    val isTrashed: Boolean = false,
+    val trashedAtMs: Long? = null,
+    val isEncrypted: Boolean = true,
+    val chunkSizeBytes: Long = 32L * 1024L * 1024L,
+    val telegramChatId: Long,
+    val chunks: List<TelegramChunkRef> = emptyList(),
+    val localThumbFile: String? = null,
+    val mediaWidth: Int = 0,
+    val mediaHeight: Int = 0,
+    val durationMs: Long = 0L,
+    val sourceBucket: String? = null
+) {
+    val category: MediaCategory
+        get() = when {
+            mimeType.startsWith("image/") -> MediaCategory.IMAGE
+            mimeType.startsWith("video/") -> MediaCategory.VIDEO
+            mimeType.startsWith("audio/") -> MediaCategory.AUDIO
+            mimeType in setOf(
+                "application/zip",
+                "application/x-rar-compressed",
+                "application/x-7z-compressed",
+                "application/gzip"
+            ) -> MediaCategory.ARCHIVE
+            mimeType.startsWith("text/") ||
+                mimeType == "application/pdf" ||
+                mimeType.contains("document") ||
+                mimeType.contains("spreadsheet") ||
+                mimeType.contains("presentation") -> MediaCategory.DOCUMENT
+            else -> MediaCategory.OTHER
+        }
+}
+
+enum class TransferDirection { UPLOAD, DOWNLOAD }
+
+enum class TransferStatus {
+    QUEUED,
+    ENCRYPTING,
+    RUNNING,
+    PAUSED,
+    FLOOD_WAIT,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+data class TransferItem(
+    val id: String,
+    val direction: TransferDirection,
+    val fileName: String,
+    val mimeType: String,
+    val totalBytes: Long,
+    val processedBytes: Long = 0L,
+    val currentChunk: Int = 0,
+    val totalChunks: Int = 1,
+    val status: TransferStatus = TransferStatus.QUEUED,
+    val errorMessage: String? = null,
+    val floodWaitUntilMs: Long = 0L,
+    val targetFolderId: String? = null,
+    val fileId: String? = null,
+    val localUriString: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis()
+) {
+    val progress: Float
+        get() = if (totalBytes <= 0L) 0f else (processedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+}
+
+@Serializable
+data class BackupBucketConfig(
+    val bucketId: String,
+    val bucketName: String,
+    val enabled: Boolean
+)
+
+@Serializable
+data class VaultIndexSnapshot(
+    val schemaVersion: Int = 1,
+    val exportedAtMs: Long = System.currentTimeMillis(),
+    val vaultUsername: String,
+    val vaultDisplayName: String,
+    val vaultChatId: Long,
+    val vaultChatTitle: String,
+    val folders: List<VaultFolder>,
+    val files: List<VaultFile>,
+    val backupBuckets: List<BackupBucketConfig>
+)
+
+data class VaultStorageStats(
+    val totalFiles: Int = 0,
+    val totalFolders: Int = 0,
+    val trashedFiles: Int = 0,
+    val totalBytesStoredOnTelegram: Long = 0L,
+    val imageCount: Int = 0,
+    val videoCount: Int = 0,
+    val documentCount: Int = 0,
+    val localCacheBytes: Long = 0L
+)

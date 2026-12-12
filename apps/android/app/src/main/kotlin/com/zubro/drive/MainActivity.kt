@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,6 +79,8 @@ import com.zubro.drive.security.VaultSessionManager
 import com.zubro.drive.telegram.TgAuthState
 import com.zubro.drive.ui.auth.VaultAuthScreen
 import com.zubro.drive.ui.common.formatBytes
+import com.zubro.drive.ui.common.themeModeIcon
+import com.zubro.drive.ui.common.themeModeShortLabel
 import com.zubro.drive.ui.drive.DriveScreen
 import com.zubro.drive.ui.photos.PhotosTimelineScreen
 import com.zubro.drive.ui.settings.VaultSettingsScreen
@@ -119,8 +122,14 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
-            LaunchedEffect(state.uiPrefs.themeMode) {
-                if (state.uiPrefs.themeMode == AppThemeMode.OLED_BLACK) {
+            val systemDark = isSystemInDarkTheme()
+            val resolvedDark = when (state.uiPrefs.themeMode) {
+                AppThemeMode.SYSTEM -> systemDark
+                AppThemeMode.LIGHT_WHITE -> false
+                AppThemeMode.OLED_BLACK -> true
+            }
+            LaunchedEffect(resolvedDark) {
+                if (resolvedDark) {
                     enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.dark(Color.BLACK),
                         navigationBarStyle = SystemBarStyle.dark(Color.BLACK)
@@ -257,16 +266,23 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
         VaultAuthScreen(
             accounts = state.accounts,
             themeMode = state.uiPrefs.themeMode,
+            restoreWizard = state.restoreWizard,
             errorMessage = state.errorBanner,
             isBusy = state.isBusy,
-            onToggleTheme = {
-                val next = if (state.uiPrefs.themeMode == AppThemeMode.LIGHT_WHITE) AppThemeMode.OLED_BLACK else AppThemeMode.LIGHT_WHITE
-                viewModel.setThemeMode(next)
-            },
+            onToggleTheme = { viewModel.cycleThemeMode() },
             onCreateAccount = { u, d, p, h -> viewModel.createVaultAccount(u, d, p, h) },
             onUnlockPassword = { id, pw -> viewModel.unlockWithPassword(id, pw) },
             onUnlockBiometrics = { act, prof -> viewModel.unlockWithBiometrics(act, prof) },
             onDeleteAccount = { id -> viewModel.deleteAccount(id) },
+            onStartRestoreDefault = { viewModel.startTelegramRestoreWizard() },
+            onStartRestoreCustomApi = { id, hash -> viewModel.startTelegramRestoreWizard(id, hash) },
+            onRestorePhone = { viewModel.sendRestorePhone(it) },
+            onRestoreOtp = { viewModel.submitRestoreOtp(it) },
+            onRestore2Fa = { viewModel.submitRestore2Fa(it) },
+            onSelectRestoreChannel = { viewModel.selectRestoreChannel(it) },
+            onCompleteTelegramRestore = { viewModel.completeTelegramRestore(it) },
+            onRestoreFromLocalFile = { uri, pw -> viewModel.restoreFromLocalIndexOnWelcome(uri, pw) },
+            onCancelRestore = { viewModel.cancelRestoreWizard() },
             onDismissError = { viewModel.clearBanners() }
         )
         return
@@ -336,6 +352,13 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                             }
                         },
                         actions = {
+                            IconButton(onClick = { viewModel.cycleThemeMode() }) {
+                                Icon(
+                                    imageVector = themeModeIcon(state.uiPrefs.themeMode),
+                                    contentDescription = "Theme: ${themeModeShortLabel(state.uiPrefs.themeMode)}",
+                                    tint = VaultTextPrimary
+                                )
+                            }
                             if (!state.isDecoyMode) {
                                 IconButton(onClick = { showTelegramConnectSheet = !showTelegramConnectSheet }) {
                                     Icon(
@@ -445,6 +468,8 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                             authState = state.tgAuthState,
                             tgUser = state.tgUser,
                             candidateChannels = state.candidateChannels,
+                            isProbingChannel = state.isProbingChannel,
+                            channelBackupProbe = state.channelBackupProbe,
                             isBusy = state.isBusy,
                             onSaveApiCredentials = { id, hash -> viewModel.saveTelegramApiCredentials(id, hash) },
                             onResetApiCredentials = { viewModel.resetTelegramApiCredentials() },
@@ -454,16 +479,15 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                             onCreatePrivateChannel = { viewModel.createAndBindPrivateVaultChannel() },
                             onBindSavedMessages = {
                                 viewModel.bindSavedMessages()
-                                showTelegramConnectSheet = false
                             },
                             onSelectChannel = { ch ->
                                 viewModel.selectExistingVaultChannel(ch)
-                                showTelegramConnectSheet = false
                             },
                             onRestoreFromChannel = { cid, pw ->
                                 viewModel.restoreVaultIndexFromTelegram(cid, pw)
                                 showTelegramConnectSheet = false
-                            }
+                            },
+                            onDoneClose = { showTelegramConnectSheet = false }
                         )
                     } else {
                         when (state.selectedTab) {

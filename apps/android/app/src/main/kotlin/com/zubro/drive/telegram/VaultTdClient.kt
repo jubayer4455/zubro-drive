@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
 import java.util.concurrent.ConcurrentHashMap
@@ -73,6 +74,7 @@ class VaultTdClient(
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<TdApi.Object>>()
     private val requestId = AtomicLong(0)
     private val started = AtomicBoolean(false)
+    private val closedSignal = CompletableDeferred<Unit>()
 
     @Volatile
     private var nativeClient: Client? = null
@@ -135,8 +137,11 @@ class VaultTdClient(
             }
             is TdApi.AuthorizationStateReady -> _authState.value = TgAuthState.Ready
             is TdApi.AuthorizationStateLoggingOut -> _authState.value = TgAuthState.LoggingOut
-            is TdApi.AuthorizationStateClosing,
-            is TdApi.AuthorizationStateClosed -> _authState.value = TgAuthState.Closed
+            is TdApi.AuthorizationStateClosing -> Unit
+            is TdApi.AuthorizationStateClosed -> {
+                _authState.value = TgAuthState.Closed
+                closedSignal.complete(Unit)
+            }
             else -> Unit
         }
     }
@@ -174,6 +179,21 @@ class VaultTdClient(
 
     fun close() {
         runCatching { nativeClient?.send(TdApi.Close(), null, null) }
+        nativeClient = null
+        scope.cancel()
+        pending.forEach { (_, d) -> d.completeExceptionally(CancellationException("TdClient closed")) }
+        pending.clear()
+        _authState.value = TgAuthState.Closed
+    }
+
+    suspend fun closeAndAwait(timeoutMs: Long = 2500L) {
+        val client = nativeClient
+        if (client != null) {
+            runCatching { client.send(TdApi.Close(), null, null) }
+            withTimeoutOrNull(timeoutMs) {
+                closedSignal.await()
+            }
+        }
         nativeClient = null
         scope.cancel()
         pending.forEach { (_, d) -> d.completeExceptionally(CancellationException("TdClient closed")) }

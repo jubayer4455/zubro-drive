@@ -117,7 +117,7 @@ export function PhoneWalkthrough({ lang }: { lang: Lang }) {
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="rounded-lg bg-accent py-1.5 text-center text-[11px] font-bold text-onaccent">
-                    Unlock Vault
+                    Unlock / Restore
                   </div>
                   <div className="flex items-center justify-center gap-1 rounded-lg border border-line py-1.5 text-[11px] text-ink">
                     <Fingerprint className="h-3.5 w-3.5" /> Biometric
@@ -167,7 +167,7 @@ export function PhoneWalkthrough({ lang }: { lang: Lang }) {
                   <span className="font-mono text-[10px] font-bold">ACTIVE</span>
                 </div>
                 <p className="font-mono text-[10px] text-muted">
-                  Auto-.zdidx pins every 5 uploads
+                  Auto-.zdidx pins after every upload batch
                 </p>
               </div>
             </div>

@@ -1,5 +1,8 @@
 package com.zubro.drive.security
 
+import com.zubro.drive.data.auth.AppUiPreferences
+import com.zubro.drive.data.auth.VaultProfile
+import com.zubro.drive.data.db.AppThemeMode
 import com.zubro.drive.data.db.EncryptedNote
 import com.zubro.drive.data.db.TelegramChunkRef
 import com.zubro.drive.data.db.TransferDirection
@@ -18,6 +21,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import javax.crypto.AEADBadTagException
 
 class VaultUpgradesTest {
@@ -126,5 +130,39 @@ class VaultUpgradesTest {
         assertEquals(1, decodedSnap.notes.size)
         assertTrue(decodedSnap.files.first().keepOffline)
         assertEquals("NATIONAL ID CARD", decodedSnap.files.first().ocrText)
+    }
+
+    @Test
+    fun `defaults use system theme, auto-pin every upload, and custom tdlib key unwraps cleanly`() {
+        assertEquals(AppThemeMode.SYSTEM, AppUiPreferences().themeMode)
+
+        val rootKey = VaultCrypto.randomBytes(32)
+        val metaKey = VaultCrypto.deriveSubKey(rootKey, "metadata_v1")
+        val customTdKey = VaultCrypto.randomBytes(32)
+        val vaultId = "vault-restore-1"
+        val wrappedTd = VaultCrypto.encryptBytes(
+            key = metaKey,
+            plaintext = customTdKey,
+            aad = "ZUBRO_CUSTOM_TDKEY:$vaultId".toByteArray(Charsets.UTF_8)
+        )
+        val profile = VaultProfile(
+            vaultId = vaultId,
+            username = "restored_user",
+            displayName = "Restored",
+            saltB64 = "c2FsdA==",
+            wrappedRootKeyByPasswordB64 = "d3Jr",
+            keyCheckMacB64 = "bWFj",
+            customTdDbKeyWrappedB64 = VaultCrypto.androidBase64Encode(wrappedTd)
+        )
+        assertEquals(1, profile.autoIndexPinEveryN)
+
+        val tmpDir = File(System.getProperty("java.io.tmpdir"), "zubro_test_$vaultId")
+        val session = ActiveVaultSession(profile, tmpDir, rootKey)
+        try {
+            assertArrayEquals(customTdKey, session.tdDbKey)
+        } finally {
+            session.wipe()
+            tmpDir.deleteRecursively()
+        }
     }
 }

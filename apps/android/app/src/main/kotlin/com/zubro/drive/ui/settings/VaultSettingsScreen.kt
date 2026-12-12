@@ -200,7 +200,8 @@ fun VaultSettingsScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     listOf(
-                        AppThemeMode.LIGHT_WHITE to "White Mode",
+                        AppThemeMode.SYSTEM to "Auto System",
+                        AppThemeMode.LIGHT_WHITE to "White",
                         AppThemeMode.OLED_BLACK to "OLED Black"
                     ).forEach { (mode, lbl) ->
                         val active = state.uiPrefs.themeMode == mode
@@ -461,8 +462,8 @@ fun VaultSettingsScreen(
                     )
 
                     Text("Auto-Pin Recovery Index Interval", style = MaterialTheme.typography.bodyLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(5 to "Every 5 uploads", 10 to "Every 10", 0 to "Manual").forEach { (n, lbl) ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1 to "Every upload", 5 to "5 uploads", 10 to "10", 0 to "Manual").forEach { (n, lbl) ->
                             val active = profile.autoIndexPinEveryN == n
                             Surface(
                                 modifier = Modifier.clickable {

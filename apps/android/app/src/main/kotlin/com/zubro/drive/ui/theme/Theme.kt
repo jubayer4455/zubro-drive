@@ -1,5 +1,6 @@
 package com.zubro.drive.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -55,10 +56,15 @@ private fun buildDarkColorScheme(tokens: ZubroColorTokens) = darkColorScheme(
 
 @Composable
 fun ZubroDriveTheme(
-    themeMode: AppThemeMode = AppThemeMode.LIGHT_WHITE,
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     content: @Composable () -> Unit
 ) {
-    val tokens = if (themeMode == AppThemeMode.OLED_BLACK) OledBlackTokens else LightWhiteTokens
+    val isDark = when (themeMode) {
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+        AppThemeMode.LIGHT_WHITE -> false
+        AppThemeMode.OLED_BLACK -> true
+    }
+    val tokens = if (isDark) OledBlackTokens else LightWhiteTokens
     val colorScheme = if (tokens.isDark) buildDarkColorScheme(tokens) else buildLightColorScheme(tokens)
 
     CompositionLocalProvider(LocalZubroColors provides tokens) {

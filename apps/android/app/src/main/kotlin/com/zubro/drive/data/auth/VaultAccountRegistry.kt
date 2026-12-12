@@ -34,7 +34,7 @@ data class VaultProfile(
     val autoBackupChargingOnly: Boolean = false,
     val autoBackupIncludeVideos: Boolean = true,
     val autoBackupWhileLockedEnabled: Boolean = false,
-    val autoIndexPinEveryN: Int = 5,
+    val autoIndexPinEveryN: Int = 1,
     val depositPublicKeyB64: String = "",
     val wrappedDepositPrivateKeyB64: String = "",
     val duressEnabled: Boolean = false,
@@ -42,6 +42,7 @@ data class VaultProfile(
     val duressCheckMacB64: String = "",
     val duressLinkedVaultId: String = "",
     val isHiddenDecoy: Boolean = false,
+    val customTdDbKeyWrappedB64: String = "",
     val importedFileKeysWrappedB64: Map<String, String> = emptyMap(),
     val createdAtMs: Long = System.currentTimeMillis(),
     val lastOpenedAtMs: Long = System.currentTimeMillis()
@@ -49,7 +50,7 @@ data class VaultProfile(
 
 @Serializable
 data class AppUiPreferences(
-    val themeMode: AppThemeMode = AppThemeMode.LIGHT_WHITE,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val stealthAlias: StealthLauncherAlias = StealthLauncherAlias.DEFAULT,
     val dismissedUpdateTag: String = ""
 )
@@ -417,7 +418,8 @@ class VaultAccountRegistry(private val context: Context) {
         telegramApiId: Int,
         telegramApiHash: String,
         vaultChatId: Long,
-        vaultChatTitle: String
+        vaultChatTitle: String,
+        customTdDbKey: ByteArray? = null
     ): VaultProfile {
         val cleanUsername = username.trim().lowercase().replace(Regex("[^a-z0-9._-]"), "")
             .ifBlank { "restored_${System.currentTimeMillis() % 10000}" }
@@ -438,31 +440,44 @@ class VaultAccountRegistry(private val context: Context) {
             wrappingKey.fill(0)
         }
         val metaKey = VaultCrypto.deriveSubKey(recoveredRootKey, "metadata_v1")
-        val (depPub, depPriv) = VaultCrypto.generateDepositKeyPair()
-        val wrappedDepPriv = VaultCrypto.encryptBytes(
-            key = metaKey,
-            plaintext = depPriv.toByteArray(Charsets.UTF_8),
-            aad = "ZUBRO_DEP_PRIV:$vaultId".toByteArray(Charsets.UTF_8)
-        )
-        metaKey.fill(0)
+        val wrappedTdDbKeyB64 = try {
+            val (depPub, depPriv) = VaultCrypto.generateDepositKeyPair()
+            val wrappedDepPriv = VaultCrypto.encryptBytes(
+                key = metaKey,
+                plaintext = depPriv.toByteArray(Charsets.UTF_8),
+                aad = "ZUBRO_DEP_PRIV:$vaultId".toByteArray(Charsets.UTF_8)
+            )
+            val tdWrapped = if (customTdDbKey != null && customTdDbKey.size == 32) {
+                VaultCrypto.androidBase64Encode(
+                    VaultCrypto.encryptBytes(
+                        key = metaKey,
+                        plaintext = customTdDbKey,
+                        aad = "ZUBRO_CUSTOM_TDKEY:$vaultId".toByteArray(Charsets.UTF_8)
+                    )
+                )
+            } else ""
 
-        val profile = VaultProfile(
-            vaultId = vaultId,
-            username = finalUsername,
-            displayName = displayName.ifBlank { finalUsername },
-            saltB64 = VaultCrypto.androidBase64Encode(salt),
-            wrappedRootKeyByPasswordB64 = VaultCrypto.androidBase64Encode(wrappedRootKey),
-            keyCheckMacB64 = VaultCrypto.androidBase64Encode(VaultCrypto.computeKeyCheckMac(recoveredRootKey)),
-            telegramApiId = telegramApiId,
-            telegramApiHash = telegramApiHash,
-            vaultChatId = vaultChatId,
-            vaultChatTitle = vaultChatTitle,
-            depositPublicKeyB64 = depPub,
-            wrappedDepositPrivateKeyB64 = VaultCrypto.androidBase64Encode(wrappedDepPriv)
-        )
-        File(context.filesDir, "vaults/$vaultId").mkdirs()
-        saveAccounts(existing + profile)
-        return profile
+            val profile = VaultProfile(
+                vaultId = vaultId,
+                username = finalUsername,
+                displayName = displayName.ifBlank { finalUsername },
+                saltB64 = VaultCrypto.androidBase64Encode(salt),
+                wrappedRootKeyByPasswordB64 = VaultCrypto.androidBase64Encode(wrappedRootKey),
+                keyCheckMacB64 = VaultCrypto.androidBase64Encode(VaultCrypto.computeKeyCheckMac(recoveredRootKey)),
+                telegramApiId = telegramApiId,
+                telegramApiHash = telegramApiHash,
+                vaultChatId = vaultChatId,
+                vaultChatTitle = vaultChatTitle,
+                depositPublicKeyB64 = depPub,
+                wrappedDepositPrivateKeyB64 = VaultCrypto.androidBase64Encode(wrappedDepPriv),
+                customTdDbKeyWrappedB64 = tdWrapped
+            )
+            File(context.filesDir, "vaults/$vaultId").mkdirs()
+            saveAccounts(existing + profile)
+            return profile
+        } finally {
+            metaKey.fill(0)
+        }
     }
 
     @Synchronized

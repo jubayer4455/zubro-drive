@@ -4,7 +4,7 @@ import { Lang } from "@/lib/i18n";
 export function Footer({ lang }: { lang: Lang }) {
   return (
     <footer className="border-t border-line bg-canvas py-10">
-      <div className="mx-auto flex max-w-6xl flex-col gap-6 px-5 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mx-auto flex max-w-5xl flex-col gap-6 px-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
           <div className="flex items-center gap-2.5">
             <img src="/icon.svg" alt="ZubroDrive" className="h-6 w-6 rounded-md border border-line" />

@@ -27,7 +27,29 @@ class ActiveVaultSession(
     val metadataKey: ByteArray = VaultCrypto.deriveSubKey(_masterKey, "metadata_v1")
     val fileKey: ByteArray = VaultCrypto.deriveSubKey(_masterKey, "files_v1")
     val primaryFileKeyId: String = VaultCrypto.sha256Hex(fileKey).take(16)
-    val tdDbKey: ByteArray = VaultCrypto.deriveSubKey(_masterKey, "tdlib_db_v1")
+    val tdDbKey: ByteArray = resolveTdDbKey(initialProfile, metadataKey, _masterKey)
+
+    private companion object {
+        fun resolveTdDbKey(
+            profile: VaultProfile,
+            metadataKey: ByteArray,
+            masterKey: ByteArray
+        ): ByteArray {
+            if (profile.customTdDbKeyWrappedB64.isNotBlank()) {
+                val unwrapped = runCatching {
+                    VaultCrypto.decryptBytes(
+                        key = metadataKey,
+                        ivAndCiphertext = VaultCrypto.androidBase64Decode(profile.customTdDbKeyWrappedB64),
+                        aad = "ZUBRO_CUSTOM_TDKEY:${profile.vaultId}".toByteArray(Charsets.UTF_8)
+                    )
+                }.getOrNull()
+                if (unwrapped != null && unwrapped.size == 32) {
+                    return unwrapped
+                }
+            }
+            return VaultCrypto.deriveSubKey(masterKey, "tdlib_db_v1")
+        }
+    }
 
     private val importedFileKeys = ConcurrentHashMap<String, ByteArray>()
     private val unsealedDepositKeys = ConcurrentHashMap<String, ByteArray>()

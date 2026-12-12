@@ -182,6 +182,26 @@ object VaultRecoveryManager {
         registry: VaultAccountRegistry,
         snapshot: VaultIndexSnapshot,
         recoveredRootKey: ByteArray
+    ): VaultProfile = applyRecoveredSnapshot(
+        vaultId = session.profile.vaultId,
+        currentProfile = session.profile,
+        metadataKey = session.metadataKey,
+        currentPrimaryFileKeyId = session.primaryFileKeyId,
+        db = db,
+        registry = registry,
+        snapshot = snapshot,
+        recoveredRootKey = recoveredRootKey
+    )
+
+    fun applyRecoveredSnapshot(
+        vaultId: String,
+        currentProfile: VaultProfile,
+        metadataKey: ByteArray,
+        currentPrimaryFileKeyId: String,
+        db: VaultDatabase,
+        registry: VaultAccountRegistry,
+        snapshot: VaultIndexSnapshot,
+        recoveredRootKey: ByteArray
     ): VaultProfile {
         val recoveredFileKey = VaultCrypto.deriveSubKey(recoveredRootKey, "files_v1")
         val keyId = snapshot.sourceFileKeyFingerprint.ifBlank {
@@ -205,7 +225,7 @@ object VaultRecoveryManager {
                 } else {
                     f
                 }
-            } else if (keyId != session.primaryFileKeyId && f.encryptionKeyId.isBlank() && f.sealedKeyEnvelopeB64.isBlank()) {
+            } else if (keyId != currentPrimaryFileKeyId && f.encryptionKeyId.isBlank() && f.sealedKeyEnvelopeB64.isBlank()) {
                 f.copy(encryptionKeyId = keyId)
             } else {
                 f
@@ -215,20 +235,20 @@ object VaultRecoveryManager {
 
         db.importSnapshot(taggedSnapshot)
 
-        var profileWithKey = if (keyId != session.primaryFileKeyId) {
+        var profileWithKey = if (keyId != currentPrimaryFileKeyId) {
             registry.addImportedFileKey(
-                vaultId = session.profile.vaultId,
-                metadataKey = session.metadataKey,
+                vaultId = vaultId,
+                metadataKey = metadataKey,
                 keyId = keyId,
                 importedFileKey = recoveredFileKey
             )
         } else {
-            session.profile
+            currentProfile
         }
         extraDepositKeys.forEach { (depKeyId, rawKey) ->
             profileWithKey = registry.addImportedFileKey(
-                vaultId = session.profile.vaultId,
-                metadataKey = session.metadataKey,
+                vaultId = vaultId,
+                metadataKey = metadataKey,
                 keyId = depKeyId,
                 importedFileKey = rawKey
             )
@@ -236,7 +256,7 @@ object VaultRecoveryManager {
         }
         recoveredFileKey.fill(0)
 
-        val finalProfile = if (profileWithKey.vaultChatId == 0L && snapshot.vaultChatId != 0L) {
+        return if (profileWithKey.vaultChatId == 0L && snapshot.vaultChatId != 0L) {
             profileWithKey.copy(
                 vaultChatId = snapshot.vaultChatId,
                 vaultChatTitle = snapshot.vaultChatTitle
@@ -244,6 +264,5 @@ object VaultRecoveryManager {
         } else {
             profileWithKey
         }
-        return finalProfile
     }
 }

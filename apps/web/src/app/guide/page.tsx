@@ -25,29 +25,28 @@ export default function GuidePage() {
           {
             num: "STEP 02",
             icon: Lock,
-            title: "আইসোলেটেড Vault, Duress ও থিম সেটআপ",
+            title: "আইসোলেটেড Vault, Duress ও অটো থিম",
             points: [
-              "অ্যাপ খুলে 'Create Isolated Account'-এ যান ও অন্তত ৮ অক্ষরের মাস্টার পাসওয়ার্ড দিন। ডিফল্ট থিম White বা OLED Black থেকে বেছে নিন।",
-              "Vault Settings থেকে Fingerprint আনলক, জরুরি নিরাপত্তার জন্য Duress / Decoy Password ও চাইলে Stealth App Icon ('Quick Notes' / 'Unit Calc') চালু করুন।",
+              "নতুন ফোনে বা আনইনস্টলের পর প্রথম স্ক্রিনেই দুইটি অপশন পাবেন: 'Create New Vault' অথবা 'Restore Backup'।",
+              "ডিফল্ট থিম ডিভাইসের সাথে অটো ম্যাচ হয় (অথবা ম্যানুয়ালি White / OLED Black বেছে নেওয়া যায়), সাথে Duress পিন ও Stealth আইকন রয়েছে।",
             ],
           },
           {
             num: "STEP 03",
             icon: KeyRound,
-            title: "Telegram API ও প্রাইভেট চ্যানেল কানেক্ট",
+            title: "সরাসরি Telegram ফোন ও চ্যানেল কানেক্ট",
             points: [
-              "উপরের ক্লাউড আইকনে চাপুন। আপনার নিজের Telegram app credentials (api_id & api_hash) দিতে my.telegram.org-এ লগইন করে একটি অ্যাপ তৈরি করুন (যদি বিল্টে ইন না থাকে)।",
-              "ফোন নম্বর + OTP + 2FA দিয়ে লগইন করে 'Create Private Vault Channel' চাপুন।",
+              "উপরের ক্লাউড আইকনে চাপুন — বিল্ট-ইন API থাকায় সরাসরি নিজের ফোন নম্বর + OTP + 2FA দিয়ে কানেক্ট করতে পারবেন (চাইলে নিজের my.telegram.org API-ও ব্যবহার করা যায়)।",
+              "নতুন ব্যাকআপের জন্য 'Create Private Vault Channel' চাপুন, অথবা আগের চ্যানেল সিলেক্ট করলে অটো ব্যাকআপ স্ক্যান হবে।",
             ],
           },
           {
             num: "STEP 04",
             icon: RefreshCw,
-            title: "স্ট্রিমিং, অটো-ব্যাকআপ, স্পেস ক্লিন ও রিকভারি",
+            title: "অটো পিন, স্পেস ক্লিন ও রিস্টোর",
             points: [
-              "Vault ট্যাব থেকে Camera/WhatsApp ফোল্ডার সিলেক্ট করুন এবং চাইলে ভল্ট লক অবস্থায় ECIES Sealed Backup ও Auto-.zdidx পিন (প্রতি ৫/১০ আপলোড) চালু রাখুন।",
-              "ফোনের জায়গা ভরলে Photos বা Settings থেকে 'Free Space' চাপুন — ভেরিফাইড লোকাল কপি মুছে যাবে।",
-              "নতুন ফোনে অ্যাপ নামিয়ে Telegram কানেক্ট করে 'Restore Catalog' চাপলেই সব ফাইল, নোট ও কী ফেরত পাবেন।",
+              "Vault ট্যাব থেকে Camera/WhatsApp ফোল্ডার অন রাখুন। প্রতিটি আপলোড ও পরিবর্তন শেষে অটো এনক্রিপ্টেড .zdidx ক্যাটালগ চ্যানেলে পিন হয়।",
+              "ফোনের জায়গা ভরলে 'Free Space' চাপুন, আর নতুন ফোনে অ্যাপ নামিয়ে Restore Backup থেকে সব ফাইল ফেরত আনুন।",
             ],
           },
         ]
@@ -65,29 +64,28 @@ export default function GuidePage() {
           {
             num: "STEP 02",
             icon: Lock,
-            title: "Create Vault, Duress PIN & Appearance",
+            title: "Create or Restore Vault + Auto Theme",
             points: [
-              "Tap 'Create Isolated Account' with a unique username and an 8+ character Master Password.",
-              "In Vault Settings, enable Biometrics, switch between White Mode / OLED Black, optionally configure a Duress Decoy PIN, or set a Stealth App Icon.",
+              "On launch, pick either 'Create New Vault' or 'Restore Backup' (to recover an existing Telegram vault cleanly on a new device).",
+              "The app defaults to your device's Light/Dark theme (with White & OLED Black overrides), Biometrics, Duress Decoy PIN, and Stealth Icons.",
             ],
           },
           {
             num: "STEP 03",
             icon: KeyRound,
-            title: "Connect Telegram (my.telegram.org)",
+            title: "Connect Your Telegram Account",
             points: [
-              "Tap the Cloud icon in the top bar. Sign in at my.telegram.org for free api_id & api_hash if not preconfigured in the build.",
-              "Verify your phone + OTP + optional 2FA, then tap 'Create Private Vault Channel'.",
+              "Official builds include preconfigured client API keys, so you can sign in right away using Phone + OTP + optional 2FA (or swap to your own my.telegram.org keys).",
+              "Tap 'Create Private Vault Channel', bind Saved Messages, or select an existing backup channel.",
             ],
           },
           {
             num: "STEP 04",
             icon: RefreshCw,
-            title: "Streaming, Sealed Backups & Space Cleanup",
+            title: "Auto-Pin Recovery, Streaming & Free Space",
             points: [
-              "Select Camera / WhatsApp folders, toggle ECIES Sealed Staging for locked background backups, and keep Auto-Pin .zdidx enabled.",
-              "Tap 'Free Space' in Photos or Settings to reclaim gigabytes after SHA-256 upload confirmation.",
-              "On a new device, reconnect Telegram and restore your pinned .zdidx snapshot with your Master Password.",
+              "Auto-backup uploads photos & videos encrypted with AES-256-GCM and auto-pins your .zdidx catalog snapshot after every upload batch.",
+              "Tap 'Free Space' anytime to delete verified local gallery duplicates, and restore cleanly from the welcome screen on reinstall.",
             ],
           },
         ];

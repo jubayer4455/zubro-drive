@@ -7,6 +7,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -19,10 +23,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.zubro.drive.data.db.AppThemeMode
 import com.zubro.drive.ui.theme.VaultBorder
 import com.zubro.drive.ui.theme.VaultEmerald
 import com.zubro.drive.ui.theme.VaultEmeraldContainer
+import com.zubro.drive.ui.theme.VaultSurface
 import com.zubro.drive.ui.theme.VaultSurfaceElevated
+import com.zubro.drive.ui.theme.VaultTextPrimary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -133,6 +140,53 @@ fun SectionCard(
     ) {
         Box(modifier = Modifier.padding(16.dp)) {
             content()
+        }
+    }
+}
+
+fun themeModeIcon(mode: AppThemeMode): ImageVector = when (mode) {
+    AppThemeMode.SYSTEM -> Icons.Outlined.BrightnessAuto
+    AppThemeMode.LIGHT_WHITE -> Icons.Outlined.LightMode
+    AppThemeMode.OLED_BLACK -> Icons.Outlined.DarkMode
+}
+
+fun themeModeShortLabel(mode: AppThemeMode): String = when (mode) {
+    AppThemeMode.SYSTEM -> "Auto"
+    AppThemeMode.LIGHT_WHITE -> "Light"
+    AppThemeMode.OLED_BLACK -> "Dark"
+}
+
+@Composable
+fun ThemeModeCycleButton(
+    themeMode: AppThemeMode,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        color = VaultSurface,
+        shape = RoundedCornerShape(99.dp),
+        border = BorderStroke(1.dp, VaultBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = themeModeIcon(themeMode),
+                contentDescription = "Theme: ${themeModeShortLabel(themeMode)}",
+                tint = VaultTextPrimary,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = themeModeShortLabel(themeMode),
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+                color = VaultTextPrimary
+            )
         }
     }
 }

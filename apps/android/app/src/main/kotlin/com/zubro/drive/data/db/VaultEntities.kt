@@ -169,6 +169,7 @@ data class VaultIndexSnapshot(
 
 @Serializable
 enum class AppThemeMode {
+    SYSTEM,
     LIGHT_WHITE,
     OLED_BLACK
 }

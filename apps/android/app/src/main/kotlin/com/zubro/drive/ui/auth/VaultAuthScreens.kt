@@ -1,5 +1,8 @@
 package com.zubro.drive.ui.auth
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,17 +27,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Fingerprint
-import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,11 +64,18 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import com.zubro.drive.RestoreWizardState
 import com.zubro.drive.data.auth.VaultProfile
 import com.zubro.drive.data.db.AppThemeMode
 import com.zubro.drive.security.BiometricKeyManager
+import com.zubro.drive.telegram.TelegramChannelInfo
+import com.zubro.drive.telegram.TgAuthState
+import com.zubro.drive.ui.common.SectionCard
 import com.zubro.drive.ui.common.StatusPill
+import com.zubro.drive.ui.common.ThemeModeCycleButton
 import com.zubro.drive.ui.common.evaluatePasswordStrength
+import com.zubro.drive.ui.telegram.TelegramApiCredentialsCard
+import com.zubro.drive.ui.telegram.TelegramAuthStepCards
 import com.zubro.drive.ui.theme.VaultAmber
 import com.zubro.drive.ui.theme.VaultBorder
 import com.zubro.drive.ui.theme.VaultCanvas
@@ -76,10 +88,17 @@ import com.zubro.drive.ui.theme.VaultTextDim
 import com.zubro.drive.ui.theme.VaultTextMuted
 import com.zubro.drive.ui.theme.VaultTextPrimary
 
+private enum class AuthScreenMode {
+    UNLOCK,
+    CREATE,
+    RESTORE
+}
+
 @Composable
 fun VaultAuthScreen(
     accounts: List<VaultProfile>,
     themeMode: AppThemeMode,
+    restoreWizard: RestoreWizardState,
     errorMessage: String?,
     isBusy: Boolean,
     onToggleTheme: () -> Unit,
@@ -87,9 +106,20 @@ fun VaultAuthScreen(
     onUnlockPassword: (vaultId: String, password: String) -> Unit,
     onUnlockBiometrics: (activity: FragmentActivity, profile: VaultProfile) -> Unit,
     onDeleteAccount: (vaultId: String) -> Unit,
+    onStartRestoreDefault: () -> Unit,
+    onStartRestoreCustomApi: (apiId: Int, apiHash: String) -> Unit,
+    onRestorePhone: (String) -> Unit,
+    onRestoreOtp: (String) -> Unit,
+    onRestore2Fa: (String) -> Unit,
+    onSelectRestoreChannel: (TelegramChannelInfo) -> Unit,
+    onCompleteTelegramRestore: (String) -> Unit,
+    onRestoreFromLocalFile: (Uri, String) -> Unit,
+    onCancelRestore: () -> Unit,
     onDismissError: () -> Unit
 ) {
-    var creatingNew by remember(accounts.isEmpty()) { mutableStateOf(accounts.isEmpty()) }
+    var mode by remember(accounts.isEmpty()) {
+        mutableStateOf(if (accounts.isEmpty()) AuthScreenMode.CREATE else AuthScreenMode.UNLOCK)
+    }
     var selectedAccount by remember(accounts) { mutableStateOf(accounts.firstOrNull()) }
     var pendingDelete by remember { mutableStateOf<VaultProfile?>(null) }
 
@@ -100,38 +130,78 @@ fun VaultAuthScreen(
             .safeDrawingPadding()
             .imePadding()
     ) {
-        if (creatingNew) {
-            CreateVaultView(
-                hasExistingAccounts = accounts.isNotEmpty(),
-                themeMode = themeMode,
-                errorMessage = errorMessage,
-                onToggleTheme = onToggleTheme,
-                onBackToLogin = {
-                    onDismissError()
-                    creatingNew = false
-                },
-                onCreate = onCreateAccount
-            )
-        } else {
-            UnlockVaultView(
-                accounts = accounts,
-                selected = selectedAccount ?: accounts.first(),
-                themeMode = themeMode,
-                errorMessage = errorMessage,
-                isBusy = isBusy,
-                onToggleTheme = onToggleTheme,
-                onSelectAccount = {
-                    onDismissError()
-                    selectedAccount = it
-                },
-                onUnlockPassword = onUnlockPassword,
-                onUnlockBiometrics = onUnlockBiometrics,
-                onCreateNewClick = {
-                    onDismissError()
-                    creatingNew = true
-                },
-                onRequestDelete = { pendingDelete = it }
-            )
+        when (mode) {
+            AuthScreenMode.CREATE -> {
+                CreateVaultView(
+                    hasExistingAccounts = accounts.isNotEmpty(),
+                    themeMode = themeMode,
+                    errorMessage = errorMessage,
+                    onToggleTheme = onToggleTheme,
+                    onSwitchToRestore = {
+                        onDismissError()
+                        mode = AuthScreenMode.RESTORE
+                    },
+                    onBackToLogin = {
+                        onDismissError()
+                        mode = AuthScreenMode.UNLOCK
+                    },
+                    onCreate = onCreateAccount
+                )
+            }
+
+            AuthScreenMode.RESTORE -> {
+                RestoreVaultView(
+                    hasExistingAccounts = accounts.isNotEmpty(),
+                    themeMode = themeMode,
+                    wizard = restoreWizard,
+                    onToggleTheme = onToggleTheme,
+                    onSwitchToCreate = {
+                        onCancelRestore()
+                        onDismissError()
+                        mode = AuthScreenMode.CREATE
+                    },
+                    onBackToLogin = {
+                        onCancelRestore()
+                        onDismissError()
+                        mode = AuthScreenMode.UNLOCK
+                    },
+                    onStartRestoreDefault = onStartRestoreDefault,
+                    onStartRestoreCustomApi = onStartRestoreCustomApi,
+                    onSendPhone = onRestorePhone,
+                    onVerifyOtp = onRestoreOtp,
+                    onVerify2Fa = onRestore2Fa,
+                    onSelectChannel = onSelectRestoreChannel,
+                    onCompleteRestore = onCompleteTelegramRestore,
+                    onRestoreFromLocalFile = onRestoreFromLocalFile,
+                    onResetWizard = onCancelRestore
+                )
+            }
+
+            AuthScreenMode.UNLOCK -> {
+                UnlockVaultView(
+                    accounts = accounts,
+                    selected = selectedAccount ?: accounts.first(),
+                    themeMode = themeMode,
+                    errorMessage = errorMessage,
+                    isBusy = isBusy,
+                    onToggleTheme = onToggleTheme,
+                    onSelectAccount = {
+                        onDismissError()
+                        selectedAccount = it
+                    },
+                    onUnlockPassword = onUnlockPassword,
+                    onUnlockBiometrics = onUnlockBiometrics,
+                    onCreateNewClick = {
+                        onDismissError()
+                        mode = AuthScreenMode.CREATE
+                    },
+                    onRestoreClick = {
+                        onDismissError()
+                        mode = AuthScreenMode.RESTORE
+                    },
+                    onRequestDelete = { pendingDelete = it }
+                )
+            }
         }
     }
 
@@ -166,11 +236,50 @@ fun VaultAuthScreen(
 }
 
 @Composable
+private fun AuthOnboardingTabs(
+    isCreateActive: Boolean,
+    onSelectCreate: () -> Unit,
+    onSelectRestore: () -> Unit
+) {
+    Surface(
+        color = VaultSurface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, VaultBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(true to "Create New Vault", false to "Restore Backup").forEach { (isCreate, label) ->
+                val active = isCreateActive == isCreate
+                Surface(
+                    onClick = if (isCreate) onSelectCreate else onSelectRestore,
+                    modifier = Modifier.weight(1f),
+                    color = if (active) VaultEmerald else VaultSurface,
+                    shape = RoundedCornerShape(9.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) VaultOnAccent else VaultTextMuted
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CreateVaultView(
     hasExistingAccounts: Boolean,
     themeMode: AppThemeMode,
     errorMessage: String?,
     onToggleTheme: () -> Unit,
+    onSwitchToRestore: () -> Unit,
     onBackToLogin: () -> Unit,
     onCreate: (username: String, displayName: String, password: String, hint: String) -> Unit
 ) {
@@ -201,14 +310,14 @@ private fun CreateVaultView(
             verticalAlignment = Alignment.CenterVertically
         ) {
             StatusPill(text = "ZERO-KNOWLEDGE VAULT", icon = Icons.Outlined.Shield)
-            IconButton(onClick = onToggleTheme) {
-                Icon(
-                    imageVector = if (themeMode == AppThemeMode.OLED_BLACK) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                    contentDescription = "Switch theme",
-                    tint = VaultTextPrimary
-                )
-            }
+            ThemeModeCycleButton(themeMode = themeMode, onClick = onToggleTheme)
         }
+
+        AuthOnboardingTabs(
+            isCreateActive = true,
+            onSelectCreate = {},
+            onSelectRestore = onSwitchToRestore
+        )
 
         Text(
             text = "Create Isolated Account",
@@ -357,6 +466,284 @@ private fun CreateVaultView(
 }
 
 @Composable
+private fun RestoreVaultView(
+    hasExistingAccounts: Boolean,
+    themeMode: AppThemeMode,
+    wizard: RestoreWizardState,
+    onToggleTheme: () -> Unit,
+    onSwitchToCreate: () -> Unit,
+    onBackToLogin: () -> Unit,
+    onStartRestoreDefault: () -> Unit,
+    onStartRestoreCustomApi: (apiId: Int, apiHash: String) -> Unit,
+    onSendPhone: (String) -> Unit,
+    onVerifyOtp: (String) -> Unit,
+    onVerify2Fa: (String) -> Unit,
+    onSelectChannel: (TelegramChannelInfo) -> Unit,
+    onCompleteRestore: (String) -> Unit,
+    onRestoreFromLocalFile: (Uri, String) -> Unit,
+    onResetWizard: () -> Unit
+) {
+    var pickedIndexUri by remember { mutableStateOf<Uri?>(null) }
+    var offlinePw by remember { mutableStateOf("") }
+    val indexPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) pickedIndexUri = uri
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StatusPill(text = "RESTORE BACKUP", icon = Icons.Outlined.Restore)
+            ThemeModeCycleButton(themeMode = themeMode, onClick = onToggleTheme)
+        }
+
+        AuthOnboardingTabs(
+            isCreateActive = false,
+            onSelectCreate = onSwitchToCreate,
+            onSelectRestore = {}
+        )
+
+        Text(
+            text = "Restore Existing Vault",
+            style = MaterialTheme.typography.headlineMedium,
+            color = VaultTextPrimary
+        )
+        Text(
+            text = "Reinstalled ZubroDrive or switched phones? Connect your Telegram account to scan your previous vault channel, or import an offline .zdidx file.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = VaultTextMuted
+        )
+
+        if (!wizard.errorMessage.isNullOrBlank()) {
+            Surface(
+                color = VaultDanger.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, VaultDanger.copy(alpha = 0.4f))
+            ) {
+                Text(
+                    text = wizard.errorMessage,
+                    color = VaultDanger,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        if (!wizard.active) {
+            SectionCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = VaultTextPrimary)
+                        Text("1. Restore from Telegram Channel", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        "Log in with your Telegram phone number, pick your backup channel or Saved Messages, and unlock with your old Master Password.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VaultTextMuted
+                    )
+                    Button(
+                        onClick = onStartRestoreDefault,
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
+                    ) {
+                        Text("Connect Telegram to Find Backup", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        } else {
+            val hasKeys = wizard.customApiId > 0 && wizard.customApiHash.isNotBlank()
+            if (!hasKeys) {
+                TelegramApiCredentialsCard(
+                    isBusy = wizard.isBusy,
+                    onSaveApiCredentials = onStartRestoreCustomApi
+                )
+            } else {
+                TelegramAuthStepCards(
+                    authState = wizard.tgAuthState,
+                    isBusy = wizard.isBusy,
+                    onSendPhone = onSendPhone,
+                    onVerifyOtp = onVerifyOtp,
+                    onVerify2Fa = onVerify2Fa
+                )
+            }
+
+            if (wizard.tgAuthState is TgAuthState.Ready) {
+                SectionCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = wizard.tgUser?.let { "Telegram: ${it.fullName}" } ?: "Select Backup Channel",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            TextButton(onClick = onResetWizard) {
+                                Text("Reset", color = VaultTextMuted)
+                            }
+                        }
+
+                        if (wizard.candidateChannels.isEmpty()) {
+                            Text("Loading your Telegram channels & Saved Messages...", color = VaultTextMuted, style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            wizard.candidateChannels.forEach { ch ->
+                                val selected = wizard.selectedChannel?.chatId == ch.chatId
+                                Surface(
+                                    onClick = { onSelectChannel(ch) },
+                                    color = if (selected) VaultEmerald else VaultSurface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, if (selected) VaultEmerald else VaultBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(ch.title, color = if (selected) VaultOnAccent else VaultTextPrimary, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                "Chat ID: ${ch.chatId}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = if (selected) VaultOnAccent.copy(alpha = 0.75f) else VaultTextMuted
+                                            )
+                                        }
+                                        if (selected) {
+                                            Text("SELECTED", color = VaultOnAccent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (wizard.isProbingChannel) {
+                    SectionCard {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = VaultEmerald, strokeWidth = 2.dp)
+                            Text("Scanning ${wizard.selectedChannel?.title ?: "channel"} for encrypted ZubroDrive catalog...", color = VaultTextPrimary)
+                        }
+                    }
+                } else if (wizard.channelProbe != null) {
+                    val probe = wizard.channelProbe
+                    if (probe.hasIndexBackup) {
+                        var restorePw by remember(probe.chatId) { mutableStateOf("") }
+                        SectionCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Backup Found in This Channel!", style = MaterialTheme.typography.titleMedium, color = VaultTextPrimary)
+                                Text(
+                                    "Enter your previous ZubroDrive Master Password to restore your folders, files, notes & decryption keys:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = VaultTextMuted
+                                )
+                                OutlinedTextField(
+                                    value = restorePw,
+                                    onValueChange = { restorePw = it },
+                                    label = { Text("Previous Vault Master Password") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = { onCompleteRestore(restorePw) },
+                                    enabled = !wizard.isBusy && restorePw.length >= 8,
+                                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
+                                ) {
+                                    Text(if (wizard.isBusy) "Restoring Vault..." else "Restore Vault & Open Drive", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        SectionCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("No Catalog Backup (.zdidx) Found Here", style = MaterialTheme.typography.titleMedium)
+                                val detail = if (probe.chunkMessagesCount > 0) {
+                                    "Found ${probe.chunkMessagesCount} encrypted .zdv chunk message(s) from an older version (< 5 uploads before auto-pin was added in v1.0.7), but no ZUBRODRIVE_INDEX snapshot was pinned in this channel."
+                                } else {
+                                    "This channel has no ZubroDrive catalog backup yet. Try another channel (or Saved Messages) above, or import an offline .zdidx file below."
+                                }
+                                Text(detail, style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Option 2: Offline .zdidx file restore
+        SectionCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.UploadFile, contentDescription = null, tint = VaultTextPrimary)
+                    Text("2. Restore from Offline .zdidx File", style = MaterialTheme.typography.titleMedium)
+                }
+                Text(
+                    "Have a locally saved .zdidx backup file on this phone? Select it and enter its Master Password.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = VaultTextMuted
+                )
+                OutlinedButton(
+                    onClick = { indexPicker.launch(arrayOf("*/*")) },
+                    enabled = !wizard.isBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, VaultBorder)
+                ) {
+                    Text(if (pickedIndexUri == null) "Select .zdidx Backup File" else "Backup File Selected ✓ (Tap to change)", color = VaultTextPrimary)
+                }
+                if (pickedIndexUri != null) {
+                    OutlinedTextField(
+                        value = offlinePw,
+                        onValueChange = { offlinePw = it },
+                        label = { Text("Backup Master Password") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = { pickedIndexUri?.let { onRestoreFromLocalFile(it, offlinePw) } },
+                        enabled = !wizard.isBusy && offlinePw.length >= 8,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
+                    ) {
+                        Text(if (wizard.isBusy) "Restoring..." else "Decrypt & Restore File Backup", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        if (hasExistingAccounts) {
+            OutlinedButton(
+                onClick = onBackToLogin,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, VaultBorder)
+            ) {
+                Text("Back to Existing Accounts", color = VaultTextPrimary)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
 private fun UnlockVaultView(
     accounts: List<VaultProfile>,
     selected: VaultProfile,
@@ -368,6 +755,7 @@ private fun UnlockVaultView(
     onUnlockPassword: (vaultId: String, password: String) -> Unit,
     onUnlockBiometrics: (activity: FragmentActivity, profile: VaultProfile) -> Unit,
     onCreateNewClick: () -> Unit,
+    onRestoreClick: () -> Unit,
     onRequestDelete: (VaultProfile) -> Unit
 ) {
     val context = LocalContext.current
@@ -390,17 +778,14 @@ private fun UnlockVaultView(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text("ZubroDrive", style = MaterialTheme.typography.headlineMedium, color = VaultTextPrimary)
-                Text("Select an isolated account to unlock", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
+                Text("Select an account or restore backup", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(onClick = onToggleTheme) {
-                    Icon(
-                        imageVector = if (themeMode == AppThemeMode.OLED_BLACK) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                        contentDescription = "Toggle Light/Dark theme",
-                        tint = VaultTextPrimary
-                    )
+                ThemeModeCycleButton(themeMode = themeMode, onClick = onToggleTheme)
+                IconButton(onClick = onRestoreClick) {
+                    Icon(Icons.Outlined.Restore, contentDescription = "Restore backup", tint = VaultTextPrimary)
                 }
                 OutlinedButton(
                     onClick = onCreateNewClick,

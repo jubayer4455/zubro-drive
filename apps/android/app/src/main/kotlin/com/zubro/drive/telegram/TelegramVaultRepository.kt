@@ -22,6 +22,13 @@ data class TelegramChannelInfo(
     val isSavedMessages: Boolean
 )
 
+data class ChannelBackupProbe(
+    val chatId: Long,
+    val hasIndexBackup: Boolean,
+    val indexMessageId: Long = 0L,
+    val chunkMessagesCount: Int = 0
+)
+
 data class UploadedDocumentResult(
     val messageId: Long,
     val remoteFileId: String,
@@ -268,18 +275,84 @@ class TelegramVaultRepository(private val client: VaultTdClient) {
         return result.messageId
     }
 
-    suspend fun findLatestVaultIndexFile(chatId: Long): File? {
-        val found = client.send(
-            TdApi.SearchChatMessages().apply {
-                this.chatId = chatId
-                this.query = "ZUBRODRIVE_INDEX"
-                this.fromMessageId = 0L
-                this.offset = 0
-                this.limit = 5
-                this.filter = TdApi.SearchMessagesFilterDocument()
+    private fun isVaultIndexMessage(msg: TdApi.Message?): Boolean {
+        if (msg == null) return false
+        val doc = (msg.content as? TdApi.MessageDocument) ?: return false
+        val caption = doc.caption?.text ?: ""
+        val fileName = doc.document?.fileName ?: ""
+        return caption.contains("ZUBRODRIVE_INDEX", ignoreCase = true) ||
+            fileName.endsWith(".zdidx", ignoreCase = true)
+    }
+
+    private fun isVaultChunkMessage(msg: TdApi.Message?): Boolean {
+        if (msg == null) return false
+        val doc = (msg.content as? TdApi.MessageDocument) ?: return false
+        val caption = doc.caption?.text ?: ""
+        val fileName = doc.document?.fileName ?: ""
+        return caption.contains("ZUBRODRIVE_CHUNK", ignoreCase = true) ||
+            fileName.endsWith(".zdv", ignoreCase = true)
+    }
+
+    suspend fun probeChannelBackup(chatId: Long): ChannelBackupProbe {
+        runCatching { client.send(TdApi.OpenChat(chatId)) }
+        return try {
+            var latestIndexId = 0L
+            var chunkCount = 0
+
+            val pinned = runCatching { client.send(TdApi.GetChatPinnedMessage(chatId)) }.getOrNull()
+            if (isVaultIndexMessage(pinned)) {
+                latestIndexId = pinned!!.id
             }
-        )
-        val msg = found.messages.firstOrNull() ?: return null
-        return downloadDocumentForMessage(chatId, msg.id) { _, _ -> }
+
+            val searched = runCatching {
+                client.send(
+                    TdApi.SearchChatMessages().apply {
+                        this.chatId = chatId
+                        this.query = "ZUBRODRIVE_INDEX"
+                        this.fromMessageId = 0L
+                        this.offset = 0
+                        this.limit = 10
+                        this.filter = TdApi.SearchMessagesFilterDocument()
+                    }
+                )
+            }.getOrNull()
+            searched?.messages?.firstOrNull { isVaultIndexMessage(it) }?.let { msg ->
+                if (msg.id > latestIndexId) latestIndexId = msg.id
+            }
+
+            var fromMsgId = 0L
+            repeat(3) {
+                val history = runCatching {
+                    client.send(TdApi.GetChatHistory(chatId, fromMsgId, 0, 50, false))
+                }.getOrNull() ?: return@repeat
+                val msgs = history.messages
+                if (msgs.isEmpty()) return@repeat
+                for (m in msgs) {
+                    if (isVaultIndexMessage(m) && m.id > latestIndexId) {
+                        latestIndexId = m.id
+                    } else if (isVaultChunkMessage(m)) {
+                        chunkCount++
+                    }
+                }
+                val oldestId = msgs.lastOrNull()?.id ?: 0L
+                if (oldestId == 0L || oldestId == fromMsgId) return@repeat
+                fromMsgId = oldestId
+            }
+
+            ChannelBackupProbe(
+                chatId = chatId,
+                hasIndexBackup = latestIndexId > 0L,
+                indexMessageId = latestIndexId,
+                chunkMessagesCount = chunkCount
+            )
+        } finally {
+            runCatching { client.send(TdApi.CloseChat(chatId)) }
+        }
+    }
+
+    suspend fun findLatestVaultIndexFile(chatId: Long): File? {
+        val probe = probeChannelBackup(chatId)
+        if (!probe.hasIndexBackup || probe.indexMessageId == 0L) return null
+        return downloadDocumentForMessage(chatId, probe.indexMessageId) { _, _ -> }
     }
 }

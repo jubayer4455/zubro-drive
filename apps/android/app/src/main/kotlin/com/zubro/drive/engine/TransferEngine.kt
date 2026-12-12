@@ -295,7 +295,8 @@ class TransferEngine(
             mediaWidth = mediaInfo.width,
             mediaHeight = mediaInfo.height,
             durationMs = mediaInfo.durationMs,
-            sourceBucket = sourceBucket
+            sourceBucket = sourceBucket,
+            encryptionKeyId = session.primaryFileKeyId
         )
         db.upsertFile(vaultFile)
 
@@ -410,8 +411,9 @@ class TransferEngine(
                     }
                 }
                 val aad = "${vaultFile.id}:${chunk.chunkIndex}".toByteArray(Charsets.UTF_8)
+                val decryptKey = session.resolveFileKey(vaultFile.encryptionKeyId)
                 VaultCrypto.decryptFileToStream(
-                    key = session.fileKey,
+                    key = decryptKey,
                     encryptedFile = encFile,
                     outputStream = fos,
                     aad = aad
@@ -452,13 +454,16 @@ class TransferEngine(
 
     private fun updateItem(id: String, transform: (TransferItem) -> TransferItem) {
         _transfers.update { list ->
-            list.map { if (it.id == id) transform(it) else it }
+            val next = list.map { if (it.id == id) transform(it) else it }
+            TransferNotificationHelper.updateFromTransfers(context, next)
+            next
         }
     }
 
     fun close() {
         scope.cancel()
         activeJobs.clear()
+        TransferNotificationHelper.clear(context)
     }
 
     companion object {

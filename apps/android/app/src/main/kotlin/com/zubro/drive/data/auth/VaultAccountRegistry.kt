@@ -31,6 +31,7 @@ data class VaultProfile(
     val autoBackupWifiOnly: Boolean = true,
     val autoBackupChargingOnly: Boolean = false,
     val autoBackupIncludeVideos: Boolean = true,
+    val importedFileKeysWrappedB64: Map<String, String> = emptyMap(),
     val createdAtMs: Long = System.currentTimeMillis(),
     val lastOpenedAtMs: Long = System.currentTimeMillis()
 )
@@ -287,6 +288,27 @@ class VaultAccountRegistry(private val context: Context) {
         File(context.filesDir, "vaults/$vaultId").mkdirs()
         saveAccounts(existing + profile)
         return profile
+    }
+
+    @Synchronized
+    fun addImportedFileKey(
+        vaultId: String,
+        metadataKey: ByteArray,
+        keyId: String,
+        importedFileKey: ByteArray
+    ): VaultProfile {
+        val profile = getAccount(vaultId) ?: throw IllegalStateException("Account not found")
+        val wrapped = VaultCrypto.encryptBytes(
+            key = metadataKey,
+            plaintext = importedFileKey,
+            aad = "ZUBRO_IMPORTED_FK:$keyId".toByteArray(Charsets.UTF_8)
+        )
+        val nextMap = profile.importedFileKeysWrappedB64.toMutableMap().apply {
+            put(keyId, VaultCrypto.androidBase64Encode(wrapped))
+        }
+        val updated = profile.copy(importedFileKeysWrappedB64 = nextMap)
+        updateAccount(updated)
+        return updated
     }
 
     private fun saveAccounts(accounts: List<VaultProfile>) {

@@ -1,7 +1,12 @@
 package com.zubro.drive.ui.viewer
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -21,6 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Share
@@ -37,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -63,6 +71,7 @@ import com.zubro.drive.ui.common.formatBytes
 import com.zubro.drive.ui.theme.VaultCanvas
 import com.zubro.drive.ui.theme.VaultEmerald
 import com.zubro.drive.ui.theme.VaultSurface
+import com.zubro.drive.ui.theme.VaultSurfaceElevated
 import com.zubro.drive.ui.theme.VaultTextMuted
 import com.zubro.drive.ui.theme.VaultTextPrimary
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +82,10 @@ import java.io.File
 fun MediaViewerScreen(
     file: VaultFile,
     decryptedLocalFile: File?,
+    hasPrev: Boolean,
+    hasNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
     onClose: () -> Unit,
     onExportToDownloads: (VaultFile, File) -> Unit,
     onShareFile: (VaultFile, File) -> Unit
@@ -87,7 +100,7 @@ fun MediaViewerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(VaultSurface)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onClose) {
@@ -96,11 +109,21 @@ fun MediaViewerScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "${formatBytes(file.sizeBytes)} · Decrypted in RAM/Private Cache",
+                        "${formatBytes(file.sizeBytes)} · Decrypted in Private Cache",
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = FontFamily.Monospace,
                         color = VaultEmerald
                     )
+                }
+                if (hasPrev) {
+                    IconButton(onClick = onPrev) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = "Previous")
+                    }
+                }
+                if (hasNext) {
+                    IconButton(onClick = onNext) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "Next")
+                    }
                 }
                 if (decryptedLocalFile != null) {
                     IconButton(onClick = { onExportToDownloads(file, decryptedLocalFile) }) {
@@ -119,17 +142,107 @@ fun MediaViewerScreen(
                         Text("Downloading & decrypting AES-256-GCM chunks...", color = VaultTextMuted)
                     }
                 } else {
-                    when (file.category) {
-                        MediaCategory.IMAGE -> ZoomableImagePreview(decryptedLocalFile)
-                        MediaCategory.VIDEO, MediaCategory.AUDIO -> Media3PlayerView(decryptedLocalFile)
-                        MediaCategory.DOCUMENT -> {
-                            if (file.mimeType.startsWith("text/") || file.name.endsWith(".json") || file.name.endsWith(".md")) {
-                                TextFilePreview(decryptedLocalFile)
-                            } else {
-                                GenericDecryptedCard(file, decryptedLocalFile, onExportToDownloads, onShareFile)
+                    val isPdf = file.mimeType == "application/pdf" || file.name.endsWith(".pdf", ignoreCase = true)
+                    when {
+                        file.category == MediaCategory.IMAGE -> ZoomableImagePreview(decryptedLocalFile)
+                        file.category == MediaCategory.VIDEO || file.category == MediaCategory.AUDIO -> Media3PlayerView(decryptedLocalFile)
+                        isPdf -> PdfPageViewer(decryptedLocalFile)
+                        file.mimeType.startsWith("text/") ||
+                            file.name.endsWith(".json", ignoreCase = true) ||
+                            file.name.endsWith(".md", ignoreCase = true) ||
+                            file.name.endsWith(".txt", ignoreCase = true) -> TextFilePreview(decryptedLocalFile)
+                        else -> GenericDecryptedCard(file, decryptedLocalFile, onExportToDownloads, onShareFile)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfPageViewer(localFile: File) {
+    var pageIndex by remember(localFile.absolutePath) { mutableIntStateOf(0) }
+    var pageCount by remember(localFile.absolutePath) { mutableIntStateOf(0) }
+    var scale by remember(localFile.absolutePath, pageIndex) { mutableFloatStateOf(1f) }
+    var offset by remember(localFile.absolutePath, pageIndex) { mutableStateOf(Offset.Zero) }
+
+    val rendered by produceState<ImageBitmap?>(initialValue = null, key1 = localFile.absolutePath, key2 = pageIndex) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                ParcelFileDescriptor.open(localFile, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                    PdfRenderer(fd).use { renderer ->
+                        pageCount = renderer.pageCount
+                        if (renderer.pageCount == 0) return@runCatching null
+                        val safeIdx = pageIndex.coerceIn(0, renderer.pageCount - 1)
+                        renderer.openPage(safeIdx).use { page ->
+                            val targetW = (page.width * 2).coerceAtMost(2048).coerceAtLeast(720)
+                            val targetH = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * targetW).toInt().coerceAtLeast(720)
+                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                            Canvas(bmp).drawColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bmp.asImageBitmap()
+                        }
+                    }
+                }
+            }.getOrNull()
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            if (rendered == null) {
+                CircularProgressIndicator(color = VaultEmerald)
+            } else {
+                Image(
+                    bitmap = rendered!!,
+                    contentDescription = "PDF Page ${pageIndex + 1}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp)
+                        .pointerInput(pageIndex) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                scale = nextScale
+                                offset = if (nextScale > 1f) offset + pan else Offset.Zero
                             }
                         }
-                        else -> GenericDecryptedCard(file, decryptedLocalFile, onExportToDownloads, onShareFile)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                )
+            }
+        }
+
+        if (pageCount > 0) {
+            Surface(color = VaultSurfaceElevated, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { if (pageIndex > 0) pageIndex-- },
+                        enabled = pageIndex > 0,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Prev Page")
+                    }
+                    Text(
+                        text = "Page ${pageIndex + 1} / $pageCount",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        color = VaultTextPrimary
+                    )
+                    OutlinedButton(
+                        onClick = { if (pageIndex < pageCount - 1) pageIndex++ },
+                        enabled = pageIndex < pageCount - 1,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Next Page")
                     }
                 }
             }
@@ -145,8 +258,8 @@ private fun ZoomableImagePreview(localFile: File) {
         }
     }
 
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(localFile.absolutePath) { mutableFloatStateOf(1f) }
+    var offset by remember(localFile.absolutePath) { mutableStateOf(Offset.Zero) }
 
     if (bmp == null) {
         CircularProgressIndicator(color = VaultEmerald)
@@ -157,7 +270,7 @@ private fun ZoomableImagePreview(localFile: File) {
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
+                .pointerInput(localFile.absolutePath) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         val nextScale = (scale * zoom).coerceIn(1f, 5f)
                         scale = nextScale

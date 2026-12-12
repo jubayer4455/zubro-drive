@@ -25,30 +25,27 @@ data class EncryptedRecoveryEnvelope(
 )
 
 /**
- * Backs up and restores the entire encrypted folder/file catalog to/from a pinned document
- * in the user's own Private Telegram Vault Channel. Enables zero-server recovery on new phones.
+ * Backs up and restores the entire encrypted folder/file catalog + file decryption keyring
+ * to/from a pinned document in Telegram or an offline .zdidx file.
  */
 object VaultRecoveryManager {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun backupVaultIndexToTelegram(
+    fun createRecoveryEnvelopeBytes(
         session: ActiveVaultSession,
         db: VaultDatabase,
-        repo: TelegramVaultRepository,
         masterPassword: CharArray
-    ): Long {
-        val chatId = session.profile.vaultChatId
-        require(chatId != 0L) { "Connect a Telegram Vault channel first" }
-
+    ): ByteArray {
         val snapshot = VaultIndexSnapshot(
             vaultUsername = session.profile.username,
             vaultDisplayName = session.profile.displayName,
-            vaultChatId = chatId,
+            vaultChatId = session.profile.vaultChatId,
             vaultChatTitle = session.profile.vaultChatTitle,
             folders = db.folders.value,
             files = db.files.value,
-            backupBuckets = db.backupBuckets.value
+            backupBuckets = db.backupBuckets.value,
+            sourceFileKeyFingerprint = session.primaryFileKeyId
         )
 
         val rawJsonBytes = json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
@@ -61,7 +58,7 @@ object VaultRecoveryManager {
         val wrappingKey = VaultCrypto.deriveMasterKey(masterPassword, salt)
         val rootKey = session.masterKeyCopy()
 
-        val envelope = try {
+        return try {
             val wrappedRootKey = VaultCrypto.encryptBytes(
                 key = wrappingKey,
                 plaintext = rootKey,
@@ -72,38 +69,25 @@ object VaultRecoveryManager {
                 plaintext = compressed,
                 aad = "ZUBRO_RECOVERY_SNAPSHOT".toByteArray(Charsets.UTF_8)
             )
-            EncryptedRecoveryEnvelope(
+            val envelope = EncryptedRecoveryEnvelope(
                 saltB64 = VaultCrypto.androidBase64Encode(salt),
                 wrappedRootKeyB64 = VaultCrypto.androidBase64Encode(wrappedRootKey),
                 encryptedSnapshotB64 = VaultCrypto.androidBase64Encode(encSnapshot)
             )
+            json.encodeToString(envelope).toByteArray(Charsets.UTF_8)
         } finally {
             wrappingKey.fill(0)
             rootKey.fill(0)
         }
-
-        val outFile = File(session.secureTmpDir, "zubrodrive-index-${session.profile.username}.zdidx")
-        outFile.writeText(json.encodeToString(envelope))
-        return try {
-            repo.uploadAndPinVaultIndex(
-                chatId = chatId,
-                encryptedIndexFile = outFile,
-                caption = "ZUBRODRIVE_INDEX · @${session.profile.username} · ${snapshot.files.size} files"
-            )
-        } finally {
-            outFile.delete()
-        }
     }
 
-    suspend fun restoreVaultIndexFromTelegram(
-        repo: TelegramVaultRepository,
-        chatId: Long,
+    fun decryptRecoveryEnvelopeBytes(
+        envelopeBytes: ByteArray,
         masterPassword: CharArray
     ): Pair<VaultIndexSnapshot, ByteArray> {
-        val indexFile = repo.findLatestVaultIndexFile(chatId)
-            ?: throw IllegalStateException("No ZubroDrive Vault Index backup found in this channel")
-
-        val envelope = json.decodeFromString<EncryptedRecoveryEnvelope>(indexFile.readText())
+        val envelope = json.decodeFromString<EncryptedRecoveryEnvelope>(
+            envelopeBytes.toString(Charsets.UTF_8)
+        )
         require(envelope.magic == "ZUBRODRIVE_RECOVERY_V1") { "Unsupported recovery envelope format" }
 
         val salt = VaultCrypto.androidBase64Decode(envelope.saltB64)
@@ -115,7 +99,7 @@ object VaultRecoveryManager {
                 aad = "ZUBRO_RECOVERY_VRK".toByteArray(Charsets.UTF_8)
             )
         } catch (_: Exception) {
-            throw SecurityException("Master password does not match this encrypted Telegram backup")
+            throw SecurityException("Master password does not match this encrypted backup")
         } finally {
             wrappingKey.fill(0)
         }
@@ -132,18 +116,87 @@ object VaultRecoveryManager {
         return snapshot to rootKey
     }
 
-    fun applySnapshotToCurrentVault(
+    suspend fun backupVaultIndexToTelegram(
+        session: ActiveVaultSession,
+        db: VaultDatabase,
+        repo: TelegramVaultRepository,
+        masterPassword: CharArray
+    ): Long {
+        val chatId = session.profile.vaultChatId
+        require(chatId != 0L) { "Connect a Telegram Vault channel first" }
+
+        val payload = createRecoveryEnvelopeBytes(session, db, masterPassword)
+        val outFile = File(session.secureTmpDir, "zubrodrive-index-${session.profile.username}.zdidx")
+        outFile.writeBytes(payload)
+        return try {
+            repo.uploadAndPinVaultIndex(
+                chatId = chatId,
+                encryptedIndexFile = outFile,
+                caption = "ZUBRODRIVE_INDEX · @${session.profile.username} · ${db.files.value.size} files"
+            )
+        } finally {
+            outFile.delete()
+        }
+    }
+
+    suspend fun restoreVaultIndexFromTelegram(
+        repo: TelegramVaultRepository,
+        chatId: Long,
+        masterPassword: CharArray
+    ): Pair<VaultIndexSnapshot, ByteArray> {
+        val indexFile = repo.findLatestVaultIndexFile(chatId)
+            ?: throw IllegalStateException("No ZubroDrive Vault Index backup found in this channel")
+        return decryptRecoveryEnvelopeBytes(indexFile.readBytes(), masterPassword)
+    }
+
+    /**
+     * Imports a recovered snapshot into the active vault without disturbing its TDLib DB encryption key.
+     * Registers the recovered file subkey inside the vault's encrypted keyring and binds files to it.
+     */
+    fun applyRecoveredSnapshotWithKeyring(
+        session: ActiveVaultSession,
         db: VaultDatabase,
         registry: VaultAccountRegistry,
-        currentProfile: VaultProfile,
-        snapshot: VaultIndexSnapshot
+        snapshot: VaultIndexSnapshot,
+        recoveredRootKey: ByteArray
     ): VaultProfile {
-        db.importSnapshot(snapshot)
-        val updated = currentProfile.copy(
-            vaultChatId = snapshot.vaultChatId,
-            vaultChatTitle = snapshot.vaultChatTitle
-        )
-        registry.updateAccount(updated)
-        return updated
+        val recoveredFileKey = VaultCrypto.deriveSubKey(recoveredRootKey, "files_v1")
+        val keyId = snapshot.sourceFileKeyFingerprint.ifBlank {
+            VaultCrypto.sha256Hex(recoveredFileKey).take(16)
+        }
+
+        val taggedSnapshot = if (keyId == session.primaryFileKeyId) {
+            snapshot
+        } else {
+            snapshot.copy(
+                files = snapshot.files.map { f ->
+                    if (f.encryptionKeyId.isBlank()) f.copy(encryptionKeyId = keyId) else f
+                }
+            )
+        }
+
+        db.importSnapshot(taggedSnapshot)
+
+        val profileWithKey = if (keyId != session.primaryFileKeyId) {
+            registry.addImportedFileKey(
+                vaultId = session.profile.vaultId,
+                metadataKey = session.metadataKey,
+                keyId = keyId,
+                importedFileKey = recoveredFileKey
+            )
+        } else {
+            session.profile
+        }
+        recoveredFileKey.fill(0)
+
+        val finalProfile = if (profileWithKey.vaultChatId == 0L && snapshot.vaultChatId != 0L) {
+            profileWithKey.copy(
+                vaultChatId = snapshot.vaultChatId,
+                vaultChatTitle = snapshot.vaultChatTitle
+            ).also { registry.updateAccount(it) }
+        } else {
+            profileWithKey
+        }
+        return finalProfile
     }
 }

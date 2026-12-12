@@ -283,6 +283,17 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
                   <span className="text-bone">{formatFileSize(release.sizeBytes)}</span>
                 </div>
                 <div className="space-y-1.5 pt-1">
+                  <p className="font-mono text-[11px] uppercase tracking-wider text-emerald-400">
+                    {lang === "bn" ? "সাম্প্রতিক রিলিজ হাইলাইটস" : "Included in Latest Build"}
+                  </p>
+                  <ul className="space-y-1 text-xs text-ash">
+                    <li>• {lang === "bn" ? "বিল্ট-ইন এনক্রিপ্টেড PDF ভিউয়ার ও ছবি নেক্সট/প্রিভ সুইচ" : "Built-in encrypted PDF reader + photo prev/next navigation"}</li>
+                    <li>• {lang === "bn" ? "মাল্টি-সিলেক্ট ব্যাচ মুভ/ট্র্যাশ ও রিকার্সিভ ফোল্ডার ডিলিট" : "Long-press multi-select batch actions & recursive trash"}</li>
+                    <li>• {lang === "bn" ? "মাল্টি-কীরিং .zdidx অফলাইন এক্সপোর্ট/ইমপোর্ট ও Telegram রিস্টোর" : "Multi-keyring offline .zdidx export/import & TG restore"}</li>
+                  </ul>
+                </div>
+
+                <div className="space-y-1.5 pt-1">
                   <div className="flex items-center justify-between">
                     <span className="flex items-center gap-1.5 font-mono text-[11px] text-ash">
                       <Terminal className="h-3.5 w-3.5 text-emerald-400" />

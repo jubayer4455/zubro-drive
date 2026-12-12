@@ -6,20 +6,17 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Folder
@@ -48,10 +45,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -136,12 +131,34 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHost = remember { SnackbarHostState() }
     var showTelegramConnectSheet by remember { mutableStateOf(false) }
+    var pendingIndexExportPassword by remember { mutableStateOf("") }
+    var pendingIndexImportPassword by remember { mutableStateOf("") }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.uploadUris(uris)
+        }
+    }
+
+    val exportIndexLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val pw = pendingIndexExportPassword
+        pendingIndexExportPassword = ""
+        if (uri != null && pw.isNotEmpty()) {
+            viewModel.exportLocalRecoveryIndex(uri, pw)
+        }
+    }
+
+    val importIndexLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val pw = pendingIndexImportPassword
+        pendingIndexImportPassword = ""
+        if (uri != null && pw.isNotEmpty()) {
+            viewModel.importLocalRecoveryIndex(uri, pw)
         }
     }
 
@@ -178,6 +195,24 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
     LaunchedEffect(profile.vaultChatId, state.pendingSharedUris) {
         if (profile.vaultChatId != 0L && state.pendingSharedUris.isNotEmpty() && state.tgAuthState is TgAuthState.Ready) {
             viewModel.flushPendingSharedUris()
+        }
+    }
+
+    val canInterceptBack = state.selectedViewerFile != null ||
+        showTelegramConnectSheet ||
+        state.isSelectionMode ||
+        state.searchQuery.isNotEmpty() ||
+        (state.selectedTab == DriveTab.DRIVE && state.currentFolderId != null) ||
+        state.selectedTab != DriveTab.DRIVE
+
+    BackHandler(enabled = canInterceptBack) {
+        when {
+            state.selectedViewerFile != null -> viewModel.closeViewer()
+            showTelegramConnectSheet -> showTelegramConnectSheet = false
+            state.isSelectionMode -> viewModel.clearSelection()
+            state.searchQuery.isNotEmpty() -> viewModel.setSearchQuery("")
+            state.selectedTab == DriveTab.DRIVE && state.currentFolderId != null -> viewModel.navigateUpOneFolder()
+            state.selectedTab != DriveTab.DRIVE -> viewModel.selectTab(DriveTab.DRIVE)
         }
     }
 
@@ -265,7 +300,11 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                             showTelegramConnectSheet = false
                             viewModel.selectTab(DriveTab.SETTINGS)
                             val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+                                arrayOf(
+                                    Manifest.permission.READ_MEDIA_IMAGES,
+                                    Manifest.permission.READ_MEDIA_VIDEO,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                )
                             } else {
                                 arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
                             }
@@ -286,10 +325,15 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                         candidateChannels = state.candidateChannels,
                         isBusy = state.isBusy,
                         onSaveApiCredentials = { id, hash -> viewModel.saveTelegramApiCredentials(id, hash) },
+                        onResetApiCredentials = { viewModel.resetTelegramApiCredentials() },
                         onSendPhone = { viewModel.sendTelegramPhone(it) },
                         onVerifyOtp = { viewModel.submitTelegramOtp(it) },
                         onVerify2Fa = { viewModel.submitTelegram2Fa(it) },
                         onCreatePrivateChannel = { viewModel.createAndBindPrivateVaultChannel() },
+                        onBindSavedMessages = {
+                            viewModel.bindSavedMessages()
+                            showTelegramConnectSheet = false
+                        },
                         onSelectChannel = { ch ->
                             viewModel.selectExistingVaultChannel(ch)
                             showTelegramConnectSheet = false
@@ -322,6 +366,16 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                             onTrashFile = { viewModel.trashFile(it) },
                             onRestoreFile = { viewModel.restoreFile(it) },
                             onDeleteFileForever = { viewModel.deleteFileForever(it) },
+                            onEmptyTrash = { viewModel.emptyTrash() },
+                            onToggleSelectFolder = { viewModel.toggleFolderSelection(it) },
+                            onToggleSelectFile = { viewModel.toggleFileSelection(it) },
+                            onSelectAll = { viewModel.selectAllVisible() },
+                            onClearSelection = { viewModel.clearSelection() },
+                            onBatchMoveFiles = { viewModel.batchMoveSelectedFiles(it) },
+                            onBatchStar = { viewModel.batchStarSelected() },
+                            onBatchTrash = { viewModel.batchTrashSelected() },
+                            onBatchRestore = { viewModel.batchRestoreSelected() },
+                            onBatchDeleteForever = { viewModel.batchDeleteSelectedForever() },
                             onPickFilesToUpload = { filePicker.launch(arrayOf("*/*")) },
                             onGoToTelegramSetup = { showTelegramConnectSheet = true }
                         )
@@ -349,6 +403,14 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                             onUpdateAutoBackupPrefs = { w, c, v -> viewModel.updateAutoBackupConstraints(w, c, v) },
                             onRunAutoBackupNow = { viewModel.runAutoBackupNow() },
                             onBackupIndexToTelegram = { viewModel.backupVaultIndexToTelegram(it) },
+                            onExportOfflineIndexRequest = { pw ->
+                                pendingIndexExportPassword = pw
+                                exportIndexLauncher.launch("zubrodrive-${profile.username}.zdidx")
+                            },
+                            onImportOfflineIndexRequest = { pw ->
+                                pendingIndexImportPassword = pw
+                                importIndexLauncher.launch(arrayOf("*/*"))
+                            },
                             onClearTempCache = { viewModel.clearLocalTempCache() },
                             onLockOrSwitchAccount = { viewModel.lockVault() },
                             onDisconnectTelegram = { viewModel.disconnectTelegram() },
@@ -359,11 +421,15 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
             }
         }
 
-        // Fullscreen Encrypted Media Viewer overlay
+        // Fullscreen Encrypted Media & PDF Viewer overlay
         state.selectedViewerFile?.let { file ->
             MediaViewerScreen(
                 file = file,
                 decryptedLocalFile = state.viewerReadyLocalFile,
+                hasPrev = viewModel.hasAdjacentViewerFile(-1),
+                hasNext = viewModel.hasAdjacentViewerFile(1),
+                onPrev = { viewModel.openAdjacentViewerFile(-1) },
+                onNext = { viewModel.openAdjacentViewerFile(1) },
                 onClose = { viewModel.closeViewer() },
                 onExportToDownloads = { f, local -> viewModel.exportDecryptedToDownloads(f, local) },
                 onShareFile = { f, local -> viewModel.shareDecryptedFile(f, local) }

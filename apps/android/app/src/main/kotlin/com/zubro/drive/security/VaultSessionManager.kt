@@ -6,32 +6,73 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Isolated in-memory session for the currently unlocked user vault.
  * Holds derived encryption keys exclusively in RAM and zeroes them upon lock/switch.
  */
 class ActiveVaultSession(
-    val profile: VaultProfile,
+    initialProfile: VaultProfile,
     val vaultRootDir: File,
     masterKey: ByteArray
 ) {
+    @Volatile
+    var profile: VaultProfile = initialProfile
+        private set
+
     private val _masterKey: ByteArray = masterKey.copyOf()
     val metadataKey: ByteArray = VaultCrypto.deriveSubKey(_masterKey, "metadata_v1")
     val fileKey: ByteArray = VaultCrypto.deriveSubKey(_masterKey, "files_v1")
+    val primaryFileKeyId: String = VaultCrypto.sha256Hex(fileKey).take(16)
     val tdDbKey: ByteArray = VaultCrypto.deriveSubKey(_masterKey, "tdlib_db_v1")
+
+    private val importedFileKeys = ConcurrentHashMap<String, ByteArray>()
 
     val tdlibDir: File = File(vaultRootDir, "tdlib").apply { mkdirs() }
     val thumbsDir: File = File(vaultRootDir, "thumbs").apply { mkdirs() }
     val secureTmpDir: File = File(vaultRootDir, "secure_tmp").apply { mkdirs() }
 
+    init {
+        reloadImportedKeys(initialProfile)
+    }
+
+    fun updateProfileInPlace(updated: VaultProfile) {
+        profile = updated
+        reloadImportedKeys(updated)
+    }
+
+    private fun reloadImportedKeys(p: VaultProfile) {
+        p.importedFileKeysWrappedB64.forEach { (keyId, wrappedB64) ->
+            if (!importedFileKeys.containsKey(keyId)) {
+                runCatching {
+                    val plain = VaultCrypto.decryptBytes(
+                        key = metadataKey,
+                        ivAndCiphertext = VaultCrypto.androidBase64Decode(wrappedB64),
+                        aad = "ZUBRO_IMPORTED_FK:$keyId".toByteArray(Charsets.UTF_8)
+                    )
+                    importedFileKeys[keyId] = plain
+                }
+            }
+        }
+    }
+
     fun masterKeyCopy(): ByteArray = _masterKey.copyOf()
+
+    fun resolveFileKey(encryptionKeyId: String): ByteArray {
+        if (encryptionKeyId.isBlank() || encryptionKeyId == primaryFileKeyId) {
+            return fileKey
+        }
+        return importedFileKeys[encryptionKeyId] ?: fileKey
+    }
 
     fun wipe() {
         _masterKey.fill(0)
         metadataKey.fill(0)
         fileKey.fill(0)
         tdDbKey.fill(0)
+        importedFileKeys.values.forEach { it.fill(0) }
+        importedFileKeys.clear()
         runCatching {
             secureTmpDir.listFiles()?.forEach { it.deleteRecursively() }
         }
@@ -60,15 +101,14 @@ object VaultSessionManager {
         _flagSecure.value = enabled
     }
 
+    /**
+     * Updates profile metadata in place without tearing down active TDLib or TransferEngine instances.
+     */
     fun refreshProfile(updated: VaultProfile) {
         val current = _activeSession.value ?: return
         if (current.profile.vaultId != updated.vaultId) return
-        val copyKey = current.masterKeyCopy()
-        val newSession = ActiveVaultSession(updated, current.vaultRootDir, copyKey)
-        copyKey.fill(0)
-        current.wipe()
+        current.updateProfileInPlace(updated)
         _flagSecure.value = updated.flagSecureEnabled
-        _activeSession.value = newSession
     }
 
     fun onAppBackgrounded() {
@@ -78,7 +118,7 @@ object VaultSessionManager {
     fun onAppForegrounded() {
         val current = _activeSession.value ?: return
         val timeoutMinutes = current.profile.autoLockMinutes
-        if (timeoutMinutes < 0) return // Never auto-lock
+        if (timeoutMinutes < 0) return
         if (backgroundEnteredAtMs == 0L) return
         val elapsedMs = System.currentTimeMillis() - backgroundEnteredAtMs
         backgroundEnteredAtMs = 0L

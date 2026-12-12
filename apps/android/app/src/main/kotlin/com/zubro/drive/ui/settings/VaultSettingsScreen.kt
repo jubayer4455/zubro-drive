@@ -1,11 +1,14 @@
 package com.zubro.drive.ui.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,12 +22,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,6 +48,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +62,7 @@ import com.zubro.drive.telegram.TgAuthState
 import com.zubro.drive.ui.common.SectionCard
 import com.zubro.drive.ui.common.formatBytes
 import com.zubro.drive.ui.theme.VaultAmber
+import com.zubro.drive.ui.theme.VaultBlue
 import com.zubro.drive.ui.theme.VaultBorder
 import com.zubro.drive.ui.theme.VaultCanvas
 import com.zubro.drive.ui.theme.VaultDanger
@@ -75,6 +82,8 @@ fun VaultSettingsScreen(
     onUpdateAutoBackupPrefs: (wifiOnly: Boolean, chargingOnly: Boolean, includeVideos: Boolean) -> Unit,
     onRunAutoBackupNow: () -> Unit,
     onBackupIndexToTelegram: (masterPassword: String) -> Unit,
+    onExportOfflineIndexRequest: (masterPassword: String) -> Unit,
+    onImportOfflineIndexRequest: (masterPassword: String) -> Unit,
     onClearTempCache: () -> Unit,
     onLockOrSwitchAccount: () -> Unit,
     onDisconnectTelegram: () -> Unit,
@@ -85,7 +94,7 @@ fun VaultSettingsScreen(
     val activity = context as? FragmentActivity
 
     var showChangePwDialog by remember { mutableStateOf(false) }
-    var showBackupIndexDialog by remember { mutableStateOf(false) }
+    var pendingIndexAction by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -94,7 +103,7 @@ fun VaultSettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Account Identity & Stats
+        // Account Identity & Storage Analytics
         SectionCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -105,7 +114,7 @@ fun VaultSettingsScreen(
                     Column {
                         Text(profile.displayName, style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "@${profile.username} · Vault ID ${profile.vaultId.take(8)}",
+                            "@${profile.username} · Keyring ${profile.importedFileKeysWrappedB64.size + 1} key(s)",
                             style = MaterialTheme.typography.labelMedium,
                             fontFamily = FontFamily.Monospace,
                             color = VaultEmerald
@@ -122,6 +131,39 @@ fun VaultSettingsScreen(
                     StatMiniTile("Encrypted Storage", formatBytes(state.stats.totalBytesStoredOnTelegram), Modifier.weight(1f))
                     StatMiniTile("Files / Folders", "${state.stats.totalFiles} / ${state.stats.totalFolders}", Modifier.weight(1f))
                     StatMiniTile("Local Cache", formatBytes(state.stats.localCacheBytes), Modifier.weight(1f))
+                }
+
+                val totalBarBytes = (state.stats.imageBytes + state.stats.videoBytes + state.stats.documentBytes + state.stats.audioBytes + state.stats.trashedBytes).coerceAtLeast(1L)
+                if (state.stats.totalFiles > 0 || state.stats.trashedFiles > 0) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(VaultSurface)
+                        ) {
+                            val segments = listOf(
+                                state.stats.imageBytes to VaultEmerald,
+                                state.stats.videoBytes to VaultBlue,
+                                state.stats.documentBytes to VaultAmber,
+                                state.stats.audioBytes to Color(0xFFA78BFA),
+                                state.stats.trashedBytes to VaultDanger
+                            )
+                            segments.forEach { (bytes, color) ->
+                                val w = (bytes.toFloat() / totalBarBytes.toFloat())
+                                if (w > 0.01f) {
+                                    Box(modifier = Modifier.weight(w).fillMaxHeight().background(color))
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Photos ${formatBytes(state.stats.imageBytes)} · Video ${formatBytes(state.stats.videoBytes)} · Docs ${formatBytes(state.stats.documentBytes)} · Trash ${formatBytes(state.stats.trashedBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = VaultTextMuted
+                        )
+                    }
                 }
             }
         }
@@ -280,7 +322,7 @@ fun VaultSettingsScreen(
             }
         }
 
-        // Disaster Recovery & Cache
+        // Disaster Recovery (Telegram + Offline .zdidx) & Cache
         SectionCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -288,18 +330,41 @@ fun VaultSettingsScreen(
                     Text("Vault Catalog Recovery & Cache", style = MaterialTheme.typography.titleMedium)
                 }
                 Text(
-                    "Back up your encrypted folder structure & file index as a pinned message inside your private Telegram channel so you can restore everything on a new phone.",
+                    "Back up your encrypted folder tree & decryption keyring either to a pinned Telegram message or as an offline .zdidx file.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = VaultTextMuted
                 )
                 Button(
-                    onClick = { showBackupIndexDialog = true },
+                    onClick = { pendingIndexAction = "tg_backup" },
                     enabled = !state.isBusy && profile.vaultChatId != 0L,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = VaultAmber, contentColor = VaultCanvas)
                 ) {
-                    Text("Back Up Encrypted Index to Telegram", fontWeight = FontWeight.Bold)
+                    Text("Back Up & Pin Index to Telegram", fontWeight = FontWeight.Bold)
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { pendingIndexAction = "export_file" },
+                        enabled = !state.isBusy,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Export .zdidx")
+                    }
+                    OutlinedButton(
+                        onClick = { pendingIndexAction = "import_file" },
+                        enabled = !state.isBusy,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Import .zdidx")
+                    }
                 }
 
                 OutlinedButton(
@@ -359,15 +424,25 @@ fun VaultSettingsScreen(
         )
     }
 
-    if (showBackupIndexDialog) {
+    pendingIndexAction?.let { action ->
         var pw by remember { mutableStateOf("") }
+        val title = when (action) {
+            "tg_backup" -> "Seal & Pin Telegram Index"
+            "export_file" -> "Seal Offline .zdidx Backup"
+            else -> "Unlock Imported .zdidx Backup"
+        }
+        val subtitle = if (action == "import_file") {
+            "Enter the Master Password that was used when creating that .zdidx backup file."
+        } else {
+            "Enter a Master Password (8+ chars) to encrypt the recovery envelope."
+        }
         AlertDialog(
-            onDismissRequest = { showBackupIndexDialog = false },
+            onDismissRequest = { pendingIndexAction = null },
             containerColor = VaultSurfaceElevated,
-            title = { Text("Confirm Master Password") },
+            title = { Text(title) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter your Master Password to seal the recovery index before uploading to Telegram.", color = VaultTextMuted)
+                    Text(subtitle, color = VaultTextMuted)
                     OutlinedTextField(
                         value = pw,
                         onValueChange = { pw = it },
@@ -380,13 +455,17 @@ fun VaultSettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onBackupIndexToTelegram(pw)
-                        showBackupIndexDialog = false
+                        when (action) {
+                            "tg_backup" -> onBackupIndexToTelegram(pw)
+                            "export_file" -> onExportOfflineIndexRequest(pw)
+                            "import_file" -> onImportOfflineIndexRequest(pw)
+                        }
+                        pendingIndexAction = null
                     },
                     enabled = pw.length >= 8
-                ) { Text("Upload & Pin", color = VaultEmerald) }
+                ) { Text("Continue", color = VaultEmerald) }
             },
-            dismissButton = { TextButton(onClick = { showBackupIndexDialog = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { pendingIndexAction = null }) { Text("Cancel") } }
         )
     }
 }

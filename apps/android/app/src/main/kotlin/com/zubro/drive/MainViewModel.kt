@@ -26,9 +26,11 @@ import com.zubro.drive.engine.DeviceMediaBucket
 import com.zubro.drive.engine.MediaAutoBackupScanner
 import com.zubro.drive.engine.ThumbnailCryptoHelper
 import com.zubro.drive.engine.TransferEngine
+import com.zubro.drive.engine.TransferNotificationHelper
 import com.zubro.drive.engine.VaultRecoveryManager
 import com.zubro.drive.security.ActiveVaultSession
 import com.zubro.drive.security.BiometricKeyManager
+import com.zubro.drive.security.VaultCrypto
 import com.zubro.drive.security.VaultSessionManager
 import com.zubro.drive.telegram.TelegramChannelInfo
 import com.zubro.drive.telegram.TelegramUserInfo
@@ -36,6 +38,7 @@ import com.zubro.drive.telegram.TelegramVaultRepository
 import com.zubro.drive.telegram.TgAuthState
 import com.zubro.drive.telegram.VaultTdClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,7 +80,10 @@ data class DriveUiState(
     val folderPath: List<VaultFolder> = emptyList(),
     val visibleFolders: List<VaultFolder> = emptyList(),
     val visibleFiles: List<VaultFile> = emptyList(),
+    val allActiveFolders: List<VaultFolder> = emptyList(),
     val allPhotosAndVideos: List<VaultFile> = emptyList(),
+    val selectedFolderIds: Set<String> = emptySet(),
+    val selectedFileIds: Set<String> = emptySet(),
     val transfers: List<TransferItem> = emptyList(),
     val stats: VaultStorageStats = VaultStorageStats(),
     val searchQuery: String = "",
@@ -95,7 +101,12 @@ data class DriveUiState(
     val statusBanner: String? = null,
     val errorBanner: String? = null,
     val pendingSharedUris: List<Uri> = emptyList()
-)
+) {
+    val isSelectionMode: Boolean
+        get() = selectedFolderIds.isNotEmpty() || selectedFileIds.isNotEmpty()
+    val selectedCount: Int
+        get() = selectedFolderIds.size + selectedFileIds.size
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -110,6 +121,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var tgRepo: TelegramVaultRepository? = null
     private var transferEngine: TransferEngine? = null
 
+    private var dbObserverJob: Job? = null
+    private var tdAuthJob: Job? = null
+    private var transferObserverJob: Job? = null
+
     private val queryTrigger = MutableStateFlow(0)
 
     init {
@@ -123,7 +138,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             activeProfile = null,
                             visibleFolders = emptyList(),
                             visibleFiles = emptyList(),
+                            allActiveFolders = emptyList(),
                             allPhotosAndVideos = emptyList(),
+                            selectedFolderIds = emptySet(),
+                            selectedFileIds = emptySet(),
                             transfers = emptyList(),
                             tgAuthState = TgAuthState.Uninitialized,
                             tgUser = null,
@@ -141,6 +159,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun teardownRuntime() {
         AutoBackupSignal.pendingSyncHandler = null
+        dbObserverJob?.cancel()
+        dbObserverJob = null
+        tdAuthJob?.cancel()
+        tdAuthJob = null
+        transferObserverJob?.cancel()
+        transferObserverJob = null
         transferEngine?.close()
         transferEngine = null
         tdClient?.close()
@@ -149,6 +173,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeDb?.close()
         activeDb = null
         ThumbnailCryptoHelper.clearMemoryCache()
+        TransferNotificationHelper.clear(appContext)
     }
 
     private fun initializeRuntimeForSession(session: ActiveVaultSession) {
@@ -162,7 +187,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 activeProfile = session.profile,
                 currentFolderId = null,
                 filter = DriveFilter.ALL,
-                searchQuery = ""
+                searchQuery = "",
+                selectedFolderIds = emptySet(),
+                selectedFileIds = emptySet()
             )
         }
 
@@ -174,7 +201,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runAutoBackupNow()
         }
 
-        viewModelScope.launch {
+        dbObserverJob = viewModelScope.launch {
             combine(
                 db.folders,
                 db.files,
@@ -189,7 +216,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startTdLib(session: ActiveVaultSession, apiId: Int, apiHash: String) {
+        tdAuthJob?.cancel()
+        transferObserverJob?.cancel()
+        transferEngine?.close()
         tdClient?.close()
+
         val client = VaultTdClient(
             tdlibDir = session.tdlibDir.absolutePath,
             databaseEncryptionKey = session.tdDbKey,
@@ -197,14 +228,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             apiHash = apiHash
         )
         val repo = TelegramVaultRepository(client)
-        val engine = TransferEngine(appContext, session, db = activeDb ?: return, telegramRepo = repo)
+        val db = activeDb ?: return
+        val engine = TransferEngine(appContext, session, db = db, telegramRepo = repo)
 
         tdClient = client
         tgRepo = repo
         transferEngine = engine
         client.start()
 
-        viewModelScope.launch {
+        tdAuthJob = viewModelScope.launch {
             client.authState.collect { auth ->
                 _uiState.update { it.copy(tgAuthState = auth) }
                 if (auth is TgAuthState.Ready) {
@@ -213,7 +245,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        viewModelScope.launch {
+        transferObserverJob = viewModelScope.launch {
             engine.transfers.collect { list ->
                 _uiState.update { it.copy(transfers = list) }
             }
@@ -255,7 +287,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 DriveFilter.STARRED -> file.isStarred
                 DriveFilter.IMAGES -> file.category == MediaCategory.IMAGE
                 DriveFilter.VIDEOS -> file.category == MediaCategory.VIDEO
-                DriveFilter.DOCUMENTS -> file.category == MediaCategory.DOCUMENT || file.category == MediaCategory.ARCHIVE || file.category == MediaCategory.OTHER
+                DriveFilter.DOCUMENTS -> file.category == MediaCategory.DOCUMENT ||
+                    file.category == MediaCategory.ARCHIVE ||
+                    file.category == MediaCategory.OTHER
                 DriveFilter.AUDIO -> file.category == MediaCategory.AUDIO
                 DriveFilter.TRASH -> true
             }
@@ -284,6 +318,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 folderPath = breadcrumbs,
                 visibleFolders = sortedFolders,
                 visibleFiles = sortedFiles,
+                allActiveFolders = allFolders.filterNot { f -> f.isTrashed }.sortedBy { f -> f.name.lowercase() },
                 allPhotosAndVideos = timeline,
                 stats = db.computeStats(session.thumbsDir, session.secureTmpDir),
                 enabledBucketIds = buckets.filter { b -> b.enabled }.map { b -> b.bucketId }.toSet()
@@ -359,7 +394,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runCatching {
             val cipher = BiometricKeyManager.createDecryptCipher(
                 profile.vaultId,
-                com.zubro.drive.security.VaultCrypto.androidBase64Decode(ivB64)
+                VaultCrypto.androidBase64Decode(ivB64)
             )
             BiometricKeyManager.showBiometricCryptoPrompt(
                 activity = activity,
@@ -384,7 +419,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(errorBanner = msg) }
                 }
             )
-        }.onFailure { e ->
+        }.onFailure {
             _uiState.update { it.copy(errorBanner = "Biometric key invalidated. Unlock with Master Password.") }
         }
     }
@@ -469,6 +504,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         registry.updateAccount(updated)
         VaultSessionManager.refreshProfile(updated)
         _uiState.update { it.copy(activeProfile = updated, statusBanner = "Telegram API credentials saved") }
+        startTdLib(session, apiId, cleanHash)
+    }
+
+    fun resetTelegramApiCredentials() {
+        val session = VaultSessionManager.activeSession.value ?: return
+        tdAuthJob?.cancel()
+        transferObserverJob?.cancel()
+        transferEngine?.close()
+        transferEngine = null
+        tdClient?.close()
+        tdClient = null
+        tgRepo = null
+
+        val updated = session.profile.copy(
+            telegramApiId = 0,
+            telegramApiHash = "",
+            vaultChatId = 0L,
+            vaultChatTitle = ""
+        )
+        registry.updateAccount(updated)
+        VaultSessionManager.refreshProfile(updated)
+        _uiState.update {
+            it.copy(
+                activeProfile = updated,
+                tgAuthState = TgAuthState.Uninitialized,
+                tgUser = null,
+                candidateChannels = emptyList(),
+                statusBanner = "API credentials cleared — enter updated API ID & Hash"
+            )
+        }
     }
 
     fun sendTelegramPhone(phone: String) {
@@ -537,6 +602,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun bindSavedMessages() {
+        val session = VaultSessionManager.activeSession.value ?: return
+        val repo = tgRepo ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, errorBanner = null) }
+            runCatching {
+                val saved = repo.getOrCreateSavedMessagesChat()
+                val updated = session.profile.copy(vaultChatId = saved.chatId, vaultChatTitle = saved.title)
+                registry.updateAccount(updated)
+                VaultSessionManager.refreshProfile(updated)
+                _uiState.update {
+                    it.copy(
+                        activeProfile = updated,
+                        statusBanner = "Bound storage to Telegram Saved Messages"
+                    )
+                }
+            }.onFailure { e ->
+                _uiState.update { it.copy(errorBanner = e.message ?: "Unable to bind Saved Messages") }
+            }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
     fun selectExistingVaultChannel(channel: TelegramChannelInfo) {
         val session = VaultSessionManager.activeSession.value ?: return
         val updated = session.profile.copy(vaultChatId = channel.chatId, vaultChatTitle = channel.title)
@@ -553,26 +641,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val updated = session.profile.copy(vaultChatId = 0L, vaultChatTitle = "")
             registry.updateAccount(updated)
             VaultSessionManager.refreshProfile(updated)
-            _uiState.update { it.copy(tgUser = null, candidateChannels = emptyList(), statusBanner = "Telegram disconnected") }
+            _uiState.update {
+                it.copy(
+                    activeProfile = updated,
+                    tgUser = null,
+                    candidateChannels = emptyList(),
+                    statusBanner = "Telegram disconnected"
+                )
+            }
         }
     }
 
-    // ---- Drive & File Operations ----
+    // ---- Drive, Multi-Select & File Operations ----
 
     fun selectTab(tab: DriveTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
+        _uiState.update { it.copy(selectedTab = tab, selectedFolderIds = emptySet(), selectedFileIds = emptySet()) }
         if (tab == DriveTab.SETTINGS) {
             refreshDeviceBuckets()
         }
     }
 
     fun openFolder(folderId: String?) {
-        _uiState.update { it.copy(currentFolderId = folderId, filter = DriveFilter.ALL) }
+        _uiState.update {
+            it.copy(
+                currentFolderId = folderId,
+                filter = DriveFilter.ALL,
+                selectedFolderIds = emptySet(),
+                selectedFileIds = emptySet()
+            )
+        }
         queryTrigger.update { it + 1 }
     }
 
+    fun navigateUpOneFolder(): Boolean {
+        val current = _uiState.value.currentFolderId ?: return false
+        val parent = activeDb?.folders?.value?.firstOrNull { it.id == current }?.parentId
+        openFolder(parent)
+        return true
+    }
+
     fun setFilter(filter: DriveFilter) {
-        _uiState.update { it.copy(filter = filter) }
+        _uiState.update {
+            it.copy(filter = filter, selectedFolderIds = emptySet(), selectedFileIds = emptySet())
+        }
         queryTrigger.update { it + 1 }
     }
 
@@ -588,6 +699,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleGridView() {
         _uiState.update { it.copy(isGridView = !it.isGridView) }
+    }
+
+    fun toggleFolderSelection(folderId: String) {
+        _uiState.update { s ->
+            val next = s.selectedFolderIds.toMutableSet()
+            if (!next.add(folderId)) next.remove(folderId)
+            s.copy(selectedFolderIds = next)
+        }
+    }
+
+    fun toggleFileSelection(fileId: String) {
+        _uiState.update { s ->
+            val next = s.selectedFileIds.toMutableSet()
+            if (!next.add(fileId)) next.remove(fileId)
+            s.copy(selectedFileIds = next)
+        }
+    }
+
+    fun selectAllVisible() {
+        _uiState.update { s ->
+            s.copy(
+                selectedFolderIds = s.visibleFolders.map { it.id }.toSet(),
+                selectedFileIds = s.visibleFiles.map { it.id }.toSet()
+            )
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedFolderIds = emptySet(), selectedFileIds = emptySet()) }
     }
 
     fun createFolder(name: String) {
@@ -612,12 +752,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeDb?.upsertFolder(folder.copy(isStarred = !folder.isStarred, updatedAtMs = System.currentTimeMillis()))
     }
 
+    private fun collectDescendantFolderIds(rootId: String, allFolders: List<VaultFolder>): Set<String> {
+        val result = linkedSetOf(rootId)
+        val queue = ArrayDeque<String>()
+        queue.add(rootId)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            for (child in allFolders) {
+                if (child.parentId == cur && result.add(child.id)) {
+                    queue.add(child.id)
+                }
+            }
+        }
+        return result
+    }
+
     fun trashFolder(folder: VaultFolder) {
-        activeDb?.upsertFolder(folder.copy(isTrashed = true, trashedAtMs = System.currentTimeMillis()))
+        val db = activeDb ?: return
+        val now = System.currentTimeMillis()
+        val treeIds = collectDescendantFolderIds(folder.id, db.folders.value)
+        db.folders.value.filter { it.id in treeIds }.forEach {
+            db.upsertFolder(it.copy(isTrashed = true, trashedAtMs = now))
+        }
+        db.files.value.filter { it.folderId in treeIds && !it.isTrashed }.forEach {
+            db.upsertFile(it.copy(isTrashed = true, trashedAtMs = now))
+        }
     }
 
     fun restoreFolder(folder: VaultFolder) {
-        activeDb?.upsertFolder(folder.copy(isTrashed = false, trashedAtMs = null))
+        val db = activeDb ?: return
+        val treeIds = collectDescendantFolderIds(folder.id, db.folders.value)
+        db.folders.value.filter { it.id in treeIds }.forEach {
+            db.upsertFolder(it.copy(isTrashed = false, trashedAtMs = null))
+        }
+        db.files.value.filter { it.folderId in treeIds && it.isTrashed }.forEach {
+            db.upsertFile(it.copy(isTrashed = false, trashedAtMs = null))
+        }
     }
 
     fun renameFile(file: VaultFile, newName: String) {
@@ -661,8 +831,101 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteFolderForever(folder: VaultFolder) {
-        activeDb?.deleteFolderPermanently(folder.id)
+        val db = activeDb ?: return
+        val repo = tgRepo
+        val session = VaultSessionManager.activeSession.value
+        viewModelScope.launch {
+            val treeIds = collectDescendantFolderIds(folder.id, db.folders.value)
+            val childFiles = db.files.value.filter { it.folderId in treeIds }
+            val byChat = childFiles.filter { it.telegramChatId != 0L }.groupBy { it.telegramChatId }
+            byChat.forEach { (chatId, list) ->
+                val msgIds = list.flatMap { f -> f.chunks.map { c -> c.messageId } }
+                runCatching { repo?.deleteMessages(chatId, msgIds) }
+            }
+            childFiles.forEach { f ->
+                if (session != null && !f.localThumbFile.isNullOrBlank()) {
+                    File(session.thumbsDir, f.localThumbFile).delete()
+                }
+                db.deleteFilePermanently(f.id)
+            }
+            treeIds.forEach { id -> db.deleteFolderPermanently(id) }
+            _uiState.update { it.copy(statusBanner = "Permanently deleted ${folder.name}") }
+        }
     }
+
+    fun emptyTrash() {
+        val db = activeDb ?: return
+        val repo = tgRepo
+        val session = VaultSessionManager.activeSession.value
+        viewModelScope.launch {
+            val trashedFiles = db.files.value.filter { it.isTrashed }
+            val trashedFolders = db.folders.value.filter { it.isTrashed }
+            trashedFiles.filter { it.telegramChatId != 0L }.groupBy { it.telegramChatId }.forEach { (chatId, list) ->
+                val msgIds = list.flatMap { f -> f.chunks.map { c -> c.messageId } }
+                runCatching { repo?.deleteMessages(chatId, msgIds) }
+            }
+            trashedFiles.forEach { f ->
+                if (session != null && !f.localThumbFile.isNullOrBlank()) {
+                    File(session.thumbsDir, f.localThumbFile).delete()
+                }
+                db.deleteFilePermanently(f.id)
+            }
+            trashedFolders.forEach { db.deleteFolderPermanently(it.id) }
+            _uiState.update { it.copy(statusBanner = "Emptied trash (${trashedFiles.size} file(s))") }
+        }
+    }
+
+    // ---- Batch Selection Actions ----
+
+    fun batchMoveSelectedFiles(targetFolderId: String?) {
+        val db = activeDb ?: return
+        val fileIds = _uiState.value.selectedFileIds
+        val now = System.currentTimeMillis()
+        db.files.value.filter { it.id in fileIds }.forEach {
+            db.upsertFile(it.copy(folderId = targetFolderId, updatedAtMs = now))
+        }
+        clearSelection()
+        _uiState.update { it.copy(statusBanner = "Moved ${fileIds.size} file(s)") }
+    }
+
+    fun batchStarSelected() {
+        val db = activeDb ?: return
+        val s = _uiState.value
+        val now = System.currentTimeMillis()
+        db.folders.value.filter { it.id in s.selectedFolderIds }.forEach {
+            db.upsertFolder(it.copy(isStarred = true, updatedAtMs = now))
+        }
+        db.files.value.filter { it.id in s.selectedFileIds }.forEach {
+            db.upsertFile(it.copy(isStarred = true, updatedAtMs = now))
+        }
+        clearSelection()
+    }
+
+    fun batchTrashSelected() {
+        val db = activeDb ?: return
+        val s = _uiState.value
+        db.folders.value.filter { it.id in s.selectedFolderIds }.forEach { trashFolder(it) }
+        db.files.value.filter { it.id in s.selectedFileIds }.forEach { trashFile(it) }
+        clearSelection()
+    }
+
+    fun batchRestoreSelected() {
+        val db = activeDb ?: return
+        val s = _uiState.value
+        db.folders.value.filter { it.id in s.selectedFolderIds }.forEach { restoreFolder(it) }
+        db.files.value.filter { it.id in s.selectedFileIds }.forEach { restoreFile(it) }
+        clearSelection()
+    }
+
+    fun batchDeleteSelectedForever() {
+        val db = activeDb ?: return
+        val s = _uiState.value
+        db.files.value.filter { it.id in s.selectedFileIds }.forEach { deleteFileForever(it) }
+        db.folders.value.filter { it.id in s.selectedFolderIds }.forEach { deleteFolderForever(it) }
+        clearSelection()
+    }
+
+    // ---- Uploads & Viewer ----
 
     fun uploadUris(uris: List<Uri>) {
         val engine = transferEngine ?: run {
@@ -708,6 +971,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+    }
+
+    fun openAdjacentViewerFile(delta: Int) {
+        val current = _uiState.value.selectedViewerFile ?: return
+        val pool = if (_uiState.value.selectedTab == DriveTab.PHOTOS) {
+            _uiState.value.allPhotosAndVideos
+        } else {
+            _uiState.value.visibleFiles
+        }
+        val idx = pool.indexOfFirst { it.id == current.id }
+        if (idx < 0) return
+        val target = pool.getOrNull(idx + delta) ?: return
+        openFileInViewer(target)
+    }
+
+    fun hasAdjacentViewerFile(delta: Int): Boolean {
+        val current = _uiState.value.selectedViewerFile ?: return false
+        val pool = if (_uiState.value.selectedTab == DriveTab.PHOTOS) {
+            _uiState.value.allPhotosAndVideos
+        } else {
+            _uiState.value.visibleFiles
+        }
+        val idx = pool.indexOfFirst { it.id == current.id }
+        return idx >= 0 && (idx + delta) in pool.indices
     }
 
     fun closeViewer() {
@@ -768,7 +1055,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             fileId = file.id,
             thumbFileName = file.localThumbFile,
             thumbsDir = session.thumbsDir,
-            fileKey = session.fileKey
+            fileKey = session.resolveFileKey(file.encryptionKeyId)
         )
     }
 
@@ -887,6 +1174,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun exportLocalRecoveryIndex(destUri: Uri, masterPassword: String) {
+        val session = VaultSessionManager.activeSession.value ?: return
+        val db = activeDb ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isBusy = true, errorBanner = null) }
+            runCatching {
+                val payload = VaultRecoveryManager.createRecoveryEnvelopeBytes(
+                    session = session,
+                    db = db,
+                    masterPassword = masterPassword.toCharArray()
+                )
+                appContext.contentResolver.openOutputStream(destUri)?.use { out ->
+                    out.write(payload)
+                } ?: throw IllegalStateException("Cannot write to selected file")
+            }.onSuccess {
+                _uiState.update { it.copy(statusBanner = "Saved offline encrypted recovery file (.zdidx)") }
+            }.onFailure { e ->
+                _uiState.update { it.copy(errorBanner = e.message ?: "Export failed") }
+            }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun importLocalRecoveryIndex(srcUri: Uri, masterPassword: String) {
+        val session = VaultSessionManager.activeSession.value ?: return
+        val db = activeDb ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isBusy = true, errorBanner = null) }
+            runCatching {
+                val bytes = appContext.contentResolver.openInputStream(srcUri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Cannot read selected recovery file")
+                val (snapshot, recoveredRootKey) = VaultRecoveryManager.decryptRecoveryEnvelopeBytes(
+                    envelopeBytes = bytes,
+                    masterPassword = masterPassword.toCharArray()
+                )
+                try {
+                    val updatedProfile = VaultRecoveryManager.applyRecoveredSnapshotWithKeyring(
+                        session = session,
+                        db = db,
+                        registry = registry,
+                        snapshot = snapshot,
+                        recoveredRootKey = recoveredRootKey
+                    )
+                    VaultSessionManager.refreshProfile(updatedProfile)
+                    _uiState.update {
+                        it.copy(
+                            activeProfile = updatedProfile,
+                            statusBanner = "Imported ${snapshot.files.size} files & ${snapshot.folders.size} folders cleanly"
+                        )
+                    }
+                } finally {
+                    recoveredRootKey.fill(0)
+                }
+            }.onFailure { e ->
+                _uiState.update { it.copy(errorBanner = e.message ?: "Offline import failed") }
+            }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
     fun restoreVaultIndexFromTelegram(channelChatId: Long, masterPassword: String) {
         val session = VaultSessionManager.activeSession.value ?: return
         val db = activeDb ?: return
@@ -900,31 +1247,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     masterPassword = masterPassword.toCharArray()
                 )
                 try {
-                    // If current vault is empty, adopt the recovered root key so existing TG chunks decrypt!
-                    val updatedProfile = if (db.files.value.isEmpty()) {
-                        val imported = registry.importRecoveredAccount(
-                            username = snapshot.vaultUsername,
-                            displayName = snapshot.vaultDisplayName,
-                            password = masterPassword.toCharArray(),
-                            recoveredRootKey = recoveredRootKey,
-                            telegramApiId = session.profile.telegramApiId,
-                            telegramApiHash = session.profile.telegramApiHash,
-                            vaultChatId = snapshot.vaultChatId,
-                            vaultChatTitle = snapshot.vaultChatTitle
-                        )
-                        // Copy TDLib session so user stays logged in seamlessly
-                        val newTdDir = File(appContext.filesDir, "vaults/${imported.vaultId}/tdlib")
-                        session.tdlibDir.copyRecursively(newTdDir, overwrite = true)
-                        VaultSessionManager.openSession(appContext, imported, recoveredRootKey)
-                        activeDb?.importSnapshot(snapshot)
-                        imported
-                    } else {
-                        VaultRecoveryManager.applySnapshotToCurrentVault(db, registry, session.profile, snapshot)
-                    }
+                    val updatedProfile = VaultRecoveryManager.applyRecoveredSnapshotWithKeyring(
+                        session = session,
+                        db = db,
+                        registry = registry,
+                        snapshot = snapshot,
+                        recoveredRootKey = recoveredRootKey
+                    )
+                    VaultSessionManager.refreshProfile(updatedProfile)
                     _uiState.update {
                         it.copy(
                             activeProfile = updatedProfile,
-                            statusBanner = "Restored ${snapshot.files.size} files & ${snapshot.folders.size} folders from Telegram"
+                            statusBanner = "Restored ${snapshot.files.size} files & ${snapshot.folders.size} folders via keyring"
                         )
                     }
                 } finally {

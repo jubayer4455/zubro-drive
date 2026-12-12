@@ -264,18 +264,26 @@ class VaultDatabase(
         val allFiles = _files.value
         val allFolders = _folders.value
         val activeFiles = allFiles.filterNot { it.isTrashed }
+        val trashedList = allFiles.filter { it.isTrashed }
         val cacheBytes = (thumbsDir.listFiles()?.sumOf { it.length() } ?: 0L) +
             (secureTmpDir.listFiles()?.sumOf { it.length() } ?: 0L)
         return VaultStorageStats(
             totalFiles = activeFiles.size,
             totalFolders = allFolders.count { !it.isTrashed },
-            trashedFiles = allFiles.count { it.isTrashed },
+            trashedFiles = trashedList.size,
             totalBytesStoredOnTelegram = activeFiles.sumOf { it.sizeBytes },
             imageCount = activeFiles.count { it.category == MediaCategory.IMAGE },
             videoCount = activeFiles.count { it.category == MediaCategory.VIDEO },
             documentCount = activeFiles.count {
-                it.category == MediaCategory.DOCUMENT || it.category == MediaCategory.ARCHIVE
+                it.category == MediaCategory.DOCUMENT || it.category == MediaCategory.ARCHIVE || it.category == MediaCategory.OTHER
             },
+            imageBytes = activeFiles.filter { it.category == MediaCategory.IMAGE }.sumOf { it.sizeBytes },
+            videoBytes = activeFiles.filter { it.category == MediaCategory.VIDEO }.sumOf { it.sizeBytes },
+            documentBytes = activeFiles.filter {
+                it.category == MediaCategory.DOCUMENT || it.category == MediaCategory.ARCHIVE || it.category == MediaCategory.OTHER
+            }.sumOf { it.sizeBytes },
+            audioBytes = activeFiles.filter { it.category == MediaCategory.AUDIO }.sumOf { it.sizeBytes },
+            trashedBytes = trashedList.sumOf { it.sizeBytes },
             localCacheBytes = cacheBytes
         )
     }

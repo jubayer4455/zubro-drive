@@ -67,9 +67,9 @@ export const copy = {
       title: "গুগল ড্রাইভের মতো সহজ, তবে কোনো সার্ভার ছাড়াই",
       items: [
         {
-          tag: "MULTI-ACCOUNT",
-          title: "একই অ্যাপে আলাদা ইউজার অ্যাকাউন্ট",
-          desc: "একই ফোনে একাধিক মানুষ বা পার্সোনাল/ওয়ার্ক প্রোফাইল তৈরি করতে পারবেন। প্রতিটা অ্যাকাউন্টের ডিরেক্টরি, SQLite ইনডেক্স, থাম্বনেইল ও Telegram সেশন আলাদা কী দিয়ে লক করা।",
+          tag: "MULTI-ACCOUNT + BATCH",
+          title: "আলাদা ইউজার ভল্ট ও ব্যাচ ম্যানেজার",
+          desc: "একই ফোনে একাধিক মানুষ বা পার্সোনাল/ওয়ার্ক প্রোফাইল তৈরি করুন। লং-প্রেস করে একসাথে একাধিক ফাইল/ফোল্ডার মুভ, স্টার বা ট্র্যাশ করা ও স্টোরেজ ব্রেকডাউন দেখা যায়।",
         },
         {
           tag: "ZERO-LEAK CRYPTO",
@@ -87,14 +87,14 @@ export const copy = {
           desc: "ছবি বা ভিডিও টেলিগ্রামের কম্প্রেশন ছাড়াই ব্যাকআপ হয়। দ্রুত গ্যালারি স্ক্রল করার জন্য ফোনে এনক্রিপ্টেড WebP থাম্বনেইল লোকাল ক্যাশে থাকে।",
         },
         {
-          tag: "MEDIA3 STREAM",
-          title: "বিল্ট-ইন ইমেজ ও ভিডিও প্লেয়ার",
-          desc: "ফোন গ্যালারিতে এক্সপোর্ট না করেই অ্যাপের ভেতরের সুরক্ষিত জুম ভিউয়ার ও Media3 ExoPlayer-এ ছবি-ভিডিও দেখা যায়। লক করলেই টেম্প ক্যাশ মুছে যায়।",
+          tag: "MEDIA3 + PDF READER",
+          title: "বিল্ট-ইন PDF, ইমেজ ও ভিডিও ভিউয়ার",
+          desc: "ডকুমেন্ট বা ছবি বাইরে এক্সপোর্ট না করেই অ্যাপের ভেতরের FLAG_SECURE জুম ভিউয়ার, Media3 ExoPlayer এবং নেটিভ PDF রেন্ডারারে নিরাপদে দেখা যায়।",
         },
         {
-          tag: "AUTO SYNC + RECOVERY",
-          title: "Wi-Fi অটো-ব্যাকআপ ও নতুন ফোনে রিকভারি",
-          desc: "Camera বা WhatsApp ফোল্ডার সিলেক্ট করে রাখলে Wi-Fi/চার্জিং অবস্থায় ব্যাকআপ নেয়। আর পিন করা এনক্রিপ্টেড ইনডেক্স (.zdidx) দিয়ে নতুন ফোনে সব ফোল্ডার ফেরত আসে।",
+          tag: "AUTO SYNC + KEYRING",
+          title: "Wi-Fi অটো-ব্যাকআপ ও .zdidx রিকভারি",
+          desc: "Camera/WhatsApp অটো-ব্যাকআপ, প্রাইভেসি ট্রান্সফার নোটিফিকেশন, আর Telegram বা অফলাইন .zdidx ফাইল থেকে মাল্টি-কীরিং দিয়ে পুরোনো ফাইল ১ ক্লিকে রিস্টোর।",
         },
       ],
     },
@@ -212,9 +212,9 @@ export const copy = {
       title: "Built like a native file vault, not a chat wrapper",
       items: [
         {
-          tag: "MULTI-ACCOUNT",
-          title: "Isolated Per-User Vault Accounts",
-          desc: "Create separate accounts on one device. Each profile owns an independent storage folder, AES-encrypted SQLite catalog, thumbnail store, and isolated TDLib directory.",
+          tag: "MULTI-ACCOUNT + BATCH",
+          title: "Isolated Vaults & Batch File Manager",
+          desc: "Create separate accounts on one device with independent AES-encrypted SQLite catalogs and TDLib dirs. Long-press to batch-move, star, or trash items cleanly.",
         },
         {
           tag: "ZERO-LEAK CRYPTO",
@@ -232,14 +232,14 @@ export const copy = {
           desc: "Stores photos and videos untouched while keeping compact AES-encrypted WebP thumbnails locally for fast gallery scrolling.",
         },
         {
-          tag: "MEDIA3 STREAM",
-          title: "In-Vault Image Viewer & Media3 Player",
-          desc: "Zoom photos and play videos inside the app's private cache without exposing them to public Gallery apps. Locking wipes temp files and RAM keys.",
+          tag: "MEDIA3 + PDF READER",
+          title: "In-Vault PDF, Image & Media3 Viewer",
+          desc: "Read encrypted PDFs via native PdfRenderer, zoom photos, and stream video/audio via Media3 ExoPlayer without exposing files to public Gallery or file apps.",
         },
         {
-          tag: "AUTO SYNC + RECOVERY",
-          title: "Wi-Fi Auto-Backup & Pinned Recovery Index",
-          desc: "Watch Camera or WhatsApp folders with WorkManager constraints, and pin an encrypted .zdidx catalog in Telegram to restore folders on any new phone.",
+          tag: "AUTO SYNC + KEYRING",
+          title: "Wi-Fi Auto-Backup & Multi-Keyring Restore",
+          desc: "Watch Camera or WhatsApp folders automatically, export offline .zdidx catalogs, and restore old encrypted files via Telegram pinned index without re-login.",
         },
       ],
     },

@@ -53,7 +53,8 @@ data class VaultFile(
     val mediaWidth: Int = 0,
     val mediaHeight: Int = 0,
     val durationMs: Long = 0L,
-    val sourceBucket: String? = null
+    val sourceBucket: String? = null,
+    val encryptionKeyId: String = ""
 ) {
     val category: MediaCategory
         get() = when {
@@ -126,7 +127,8 @@ data class VaultIndexSnapshot(
     val vaultChatTitle: String,
     val folders: List<VaultFolder>,
     val files: List<VaultFile>,
-    val backupBuckets: List<BackupBucketConfig>
+    val backupBuckets: List<BackupBucketConfig>,
+    val sourceFileKeyFingerprint: String = ""
 )
 
 data class VaultStorageStats(
@@ -137,5 +139,10 @@ data class VaultStorageStats(
     val imageCount: Int = 0,
     val videoCount: Int = 0,
     val documentCount: Int = 0,
+    val imageBytes: Long = 0L,
+    val videoBytes: Long = 0L,
+    val documentBytes: Long = 0L,
+    val audioBytes: Long = 0L,
+    val trashedBytes: Long = 0L,
     val localCacheBytes: Long = 0L
 )

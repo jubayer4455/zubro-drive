@@ -18,11 +18,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material3.Button
@@ -69,10 +71,12 @@ fun TelegramConnectPanel(
     candidateChannels: List<TelegramChannelInfo>,
     isBusy: Boolean,
     onSaveApiCredentials: (apiId: Int, apiHash: String) -> Unit,
+    onResetApiCredentials: () -> Unit,
     onSendPhone: (String) -> Unit,
     onVerifyOtp: (String) -> Unit,
     onVerify2Fa: (String) -> Unit,
     onCreatePrivateChannel: () -> Unit,
+    onBindSavedMessages: () -> Unit,
     onSelectChannel: (TelegramChannelInfo) -> Unit,
     onRestoreFromChannel: (chatId: Long, password: String) -> Unit
 ) {
@@ -86,7 +90,21 @@ fun TelegramConnectPanel(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        StatusPill(text = "STEP 1 · TELEGRAM STORAGE", icon = Icons.Outlined.CloudSync)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StatusPill(text = "TELEGRAM STORAGE", icon = Icons.Outlined.CloudSync)
+            if (hasApiKeys) {
+                TextButton(onClick = onResetApiCredentials) {
+                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Change API Keys")
+                }
+            }
+        }
+
         Text("Connect Your Telegram Account", style = MaterialTheme.typography.headlineMedium, color = VaultTextPrimary)
         Text(
             "ZubroDrive encrypts your files locally and stores them only in your own private Telegram channel. Your session stays inside @${profile.username}'s isolated sandbox.",
@@ -133,7 +151,7 @@ fun TelegramConnectPanel(
                                     },
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
-                                    Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Open my.telegram.org")
                                 }
@@ -302,8 +320,19 @@ fun TelegramConnectPanel(
                                 Text("Create Private Vault Channel", fontWeight = FontWeight.Bold)
                             }
 
+                            OutlinedButton(
+                                onClick = onBindSavedMessages,
+                                enabled = !isBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Outlined.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Or Use Saved Messages")
+                            }
+
                             if (candidateChannels.isNotEmpty()) {
-                                Text("Or pick an existing private channel / Saved Messages:", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
+                                Text("Or pick an existing private channel:", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
                                 candidateChannels.forEach { ch ->
                                     val selected = ch.chatId == profile.vaultChatId
                                     Surface(
@@ -344,7 +373,7 @@ fun TelegramConnectPanel(
                                     Text("Switching Phones? Restore Backup Index", style = MaterialTheme.typography.titleMedium)
                                 }
                                 Text(
-                                    "If you previously pinned an encrypted ZubroDrive Vault Index in a private channel, pick that channel and enter its original Master Password.",
+                                    "If you previously pinned an encrypted ZubroDrive Vault Index in a private channel, pick that channel and enter its original Master Password. Keyring automatically links old encrypted files.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = VaultTextMuted
                                 )
@@ -371,7 +400,12 @@ fun TelegramConnectPanel(
 
                 is TgAuthState.Error -> {
                     SectionCard {
-                        Text("Telegram connection error: ${authState.message}", color = VaultAmber)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Telegram connection error: ${authState.message}", color = VaultAmber)
+                            OutlinedButton(onClick = onResetApiCredentials, shape = RoundedCornerShape(10.dp)) {
+                                Text("Reset API Credentials & Retry")
+                            }
+                        }
                     }
                 }
 

@@ -20,11 +20,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - working-directory: apps/web
+      - name: Install Web Dependencies
+        working-directory: apps/web
+        run: npm ci
+      - name: Build & Typecheck Web
+        working-directory: apps/web
         run: |
-          npm ci
-          npm run typecheck
           npm run build
+          npm run typecheck
 
   android:
     runs-on: ubuntu-latest
@@ -40,7 +43,9 @@ jobs:
 
       - name: Run Unit Tests
         working-directory: apps/android
-        run: ./gradlew testDebugUnitTest --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon
 
       - name: Build Signed Release APK
         working-directory: apps/android

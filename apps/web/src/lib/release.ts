@@ -11,7 +11,10 @@ export interface ReleaseInfo {
 }
 
 const GH_REPO = "jubayer4455/zubro-drive";
-const FALLBACK_RELEASES_URL = `https://github.com/${GH_REPO}/releases`;
+const RELEASES_PAGE = `https://github.com/${GH_REPO}/releases`;
+const LATEST_RELEASE_PAGE = `${RELEASES_PAGE}/latest`;
+const LATEST_APK_DIRECT = `${LATEST_RELEASE_PAGE}/download/ZubroDrive-Android.apk`;
+const LATEST_SHA_DIRECT = `${LATEST_RELEASE_PAGE}/download/ZubroDrive-Android.apk.sha256`;
 
 interface GitHubAsset {
   name: string;
@@ -21,11 +24,72 @@ interface GitHubAsset {
 
 interface GitHubReleaseResponse {
   tag_name?: string;
-  name?: string;
   published_at?: string;
   html_url?: string;
   body?: string;
   assets?: GitHubAsset[];
+}
+
+async function fetchDirectFallback(): Promise<ReleaseInfo> {
+  let tag = "v1.0.0";
+  let releasePageUrl = RELEASES_PAGE;
+  let available = false;
+  let sizeBytes: number | null = null;
+  let sha256: string | null = null;
+
+  try {
+    const latestRes = await fetch(LATEST_RELEASE_PAGE, {
+      method: "HEAD",
+      redirect: "manual",
+      next: { revalidate: 60 },
+    });
+    const loc = latestRes.headers.get("location");
+    if (loc && loc.includes("/releases/tag/")) {
+      tag = loc.split("/releases/tag/").pop()?.split("?")[0] || "v1.0.0";
+      releasePageUrl = loc.startsWith("http") ? loc : `https://github.com${loc}`;
+    }
+  } catch {
+    // Keep defaults
+  }
+
+  try {
+    const apkHead = await fetch(LATEST_APK_DIRECT, {
+      method: "HEAD",
+      redirect: "follow",
+      next: { revalidate: 60 },
+    });
+    if (apkHead.ok) {
+      available = true;
+      const len = Number(apkHead.headers.get("content-length") || "0");
+      if (Number.isFinite(len) && len > 0) sizeBytes = len;
+    }
+  } catch {
+    // Keep defaults
+  }
+
+  if (available) {
+    try {
+      const shaRes = await fetch(LATEST_SHA_DIRECT, { next: { revalidate: 120 } });
+      if (shaRes.ok) {
+        const token = (await shaRes.text()).trim().split(/\s+/)[0];
+        if (/^[a-f0-9]{64}$/i.test(token)) sha256 = token.toLowerCase();
+      }
+    } catch {
+      // Optional checksum
+    }
+  }
+
+  return {
+    available,
+    tag,
+    version: tag.replace(/^v/, ""),
+    publishedAt: null,
+    apkUrl: available ? LATEST_APK_DIRECT : LATEST_RELEASE_PAGE,
+    sha256Url: available ? LATEST_SHA_DIRECT : null,
+    sizeBytes,
+    sha256,
+    releasePageUrl,
+  };
 }
 
 export async function getLatestReleaseInfo(): Promise<ReleaseInfo> {
@@ -39,17 +103,7 @@ export async function getLatestReleaseInfo(): Promise<ReleaseInfo> {
     });
 
     if (!res.ok) {
-      return {
-        available: false,
-        tag: "v1.0.0",
-        version: "1.0.0",
-        publishedAt: null,
-        apkUrl: `${FALLBACK_RELEASES_URL}/latest`,
-        sha256Url: null,
-        sizeBytes: null,
-        sha256: null,
-        releasePageUrl: FALLBACK_RELEASES_URL,
-      };
+      return await fetchDirectFallback();
     }
 
     const data = (await res.json()) as GitHubReleaseResponse;
@@ -71,11 +125,8 @@ export async function getLatestReleaseInfo(): Promise<ReleaseInfo> {
           next: { revalidate: 300 },
         });
         if (shaRes.ok) {
-          const text = await shaRes.text();
-          const token = text.trim().split(/\s+/)[0];
-          if (/^[a-f0-9]{64}$/i.test(token)) {
-            sha256 = token.toLowerCase();
-          }
+          const token = (await shaRes.text()).trim().split(/\s+/)[0];
+          if (/^[a-f0-9]{64}$/i.test(token)) sha256 = token.toLowerCase();
         }
       } catch {
         // Optional checksum fetch fallback
@@ -88,24 +139,14 @@ export async function getLatestReleaseInfo(): Promise<ReleaseInfo> {
       tag,
       version: tag.replace(/^v/, ""),
       publishedAt: data.published_at ?? null,
-      apkUrl: apkAsset?.browser_download_url ?? data.html_url ?? FALLBACK_RELEASES_URL,
+      apkUrl: apkAsset?.browser_download_url ?? data.html_url ?? LATEST_RELEASE_PAGE,
       sha256Url: shaAsset?.browser_download_url ?? null,
       sizeBytes: apkAsset?.size ?? null,
       sha256,
-      releasePageUrl: data.html_url ?? FALLBACK_RELEASES_URL,
+      releasePageUrl: data.html_url ?? RELEASES_PAGE,
     };
   } catch {
-    return {
-      available: false,
-      tag: "v1.0.0",
-      version: "1.0.0",
-      publishedAt: null,
-      apkUrl: FALLBACK_RELEASES_URL,
-      sha256Url: null,
-      sizeBytes: null,
-      sha256: null,
-      releasePageUrl: FALLBACK_RELEASES_URL,
-    };
+    return await fetchDirectFallback();
   }
 }
 

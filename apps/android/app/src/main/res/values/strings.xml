@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ZubroDrive</string>
+    <string name="app_alias_notes">Quick Notes</string>
+    <string name="app_alias_calc">Unit Calc</string>
 </resources>

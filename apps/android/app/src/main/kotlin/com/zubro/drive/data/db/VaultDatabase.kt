@@ -13,11 +13,11 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 /**
- * Per-vault isolated SQLite database.
+ * Per-vault isolated SQLite database (Schema v2).
  *
- * Every sensitive metadata string (folder names, file names, MIME types, Telegram chunk pointers,
- * thumbnail paths, source bucket names) is AES-256-GCM encrypted with [metadataKey] before persistence.
- * Even direct file extraction of `vault_index.db` leaks zero filenames or folder layouts.
+ * Every sensitive metadata string (folder names, file names, OCR text, notes, MIME types,
+ * Telegram chunk pointers, thumbnail paths, queued transfers) is AES-256-GCM encrypted with [metadataKey].
+ * Even direct file extraction of `vault_index.db` leaks zero filenames, notes, or folder layouts.
  */
 class VaultDatabase(
     context: Context,
@@ -38,8 +38,14 @@ class VaultDatabase(
     private val _files = MutableStateFlow<List<VaultFile>>(emptyList())
     val files: StateFlow<List<VaultFile>> = _files.asStateFlow()
 
+    private val _notes = MutableStateFlow<List<EncryptedNote>>(emptyList())
+    val notes: StateFlow<List<EncryptedNote>> = _notes.asStateFlow()
+
     private val _backupBuckets = MutableStateFlow<List<BackupBucketConfig>>(emptyList())
     val backupBuckets: StateFlow<List<BackupBucketConfig>> = _backupBuckets.asStateFlow()
+
+    private val _persistedTransfers = MutableStateFlow<List<TransferItem>>(emptyList())
+    val persistedTransfers: StateFlow<List<TransferItem>> = _persistedTransfers.asStateFlow()
 
     init {
         reloadAllFlows()
@@ -85,15 +91,50 @@ class VaultDatabase(
             )
             """.trimIndent()
         )
+
+        createV2Tables(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            createV2Tables(db)
+        }
+    }
+
+    private fun createV2Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS notes (
+                id TEXT PRIMARY KEY,
+                folder_id TEXT,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                is_trashed INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL,
+                payload_enc TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_notes_folder ON notes(folder_id, is_trashed)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS transfers (
+                id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                payload_enc TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
 
     @Synchronized
     fun reloadAllFlows() {
         _folders.value = queryAllFolders()
         _files.value = queryAllFiles()
+        _notes.value = queryAllNotes()
         _backupBuckets.value = queryAllBackupBuckets()
+        _persistedTransfers.value = queryAllTransfers()
     }
 
     private fun queryAllFolders(): List<VaultFolder> {
@@ -126,6 +167,24 @@ class VaultDatabase(
         return result
     }
 
+    private fun queryAllNotes(): List<EncryptedNote> {
+        val result = mutableListOf<EncryptedNote>()
+        readableDatabase.rawQuery(
+            "SELECT id, payload_enc FROM notes ORDER BY is_pinned DESC, updated_at_ms DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val enc = c.getString(1)
+                runCatching {
+                    val rawJson = VaultCrypto.decryptString(metadataKey, enc, "note:$id")
+                    json.decodeFromString<EncryptedNote>(rawJson)
+                }.getOrNull()?.let(result::add)
+            }
+        }
+        return result
+    }
+
     private fun queryAllBackupBuckets(): List<BackupBucketConfig> {
         val result = mutableListOf<BackupBucketConfig>()
         readableDatabase.rawQuery("SELECT bucket_id, payload_enc FROM backup_buckets", null).use { c ->
@@ -135,6 +194,24 @@ class VaultDatabase(
                 runCatching {
                     val rawJson = VaultCrypto.decryptString(metadataKey, enc, "bucket:$id")
                     json.decodeFromString<BackupBucketConfig>(rawJson)
+                }.getOrNull()?.let(result::add)
+            }
+        }
+        return result
+    }
+
+    private fun queryAllTransfers(): List<TransferItem> {
+        val result = mutableListOf<TransferItem>()
+        readableDatabase.rawQuery(
+            "SELECT id, payload_enc FROM transfers ORDER BY created_at_ms DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val enc = c.getString(1)
+                runCatching {
+                    val rawJson = VaultCrypto.decryptString(metadataKey, enc, "transfer:$id")
+                    json.decodeFromString<TransferItem>(rawJson)
                 }.getOrNull()?.let(result::add)
             }
         }
@@ -172,6 +249,56 @@ class VaultDatabase(
         }
         writableDatabase.insertWithOnConflict("files", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         reloadAllFlows()
+    }
+
+    @Synchronized
+    fun upsertNote(note: EncryptedNote) {
+        val enc = VaultCrypto.encryptString(metadataKey, json.encodeToString(note), "note:${note.id}")
+        val cv = ContentValues().apply {
+            put("id", note.id)
+            put("folder_id", note.folderId)
+            put("is_pinned", if (note.isPinned) 1 else 0)
+            put("is_trashed", if (note.isTrashed) 1 else 0)
+            put("updated_at_ms", note.updatedAtMs)
+            put("payload_enc", enc)
+        }
+        writableDatabase.insertWithOnConflict("notes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        reloadAllFlows()
+    }
+
+    @Synchronized
+    fun deleteNotePermanently(noteId: String) {
+        writableDatabase.delete("notes", "id = ?", arrayOf(noteId))
+        reloadAllFlows()
+    }
+
+    @Synchronized
+    fun upsertTransferRecord(item: TransferItem) {
+        val enc = VaultCrypto.encryptString(metadataKey, json.encodeToString(item), "transfer:${item.id}")
+        val cv = ContentValues().apply {
+            put("id", item.id)
+            put("status", item.status.name)
+            put("created_at_ms", item.createdAtMs)
+            put("payload_enc", enc)
+        }
+        writableDatabase.insertWithOnConflict("transfers", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        _persistedTransfers.value = queryAllTransfers()
+    }
+
+    @Synchronized
+    fun deleteTransferRecord(transferId: String) {
+        writableDatabase.delete("transfers", "id = ?", arrayOf(transferId))
+        _persistedTransfers.value = queryAllTransfers()
+    }
+
+    @Synchronized
+    fun clearCompletedTransferRecords() {
+        writableDatabase.delete(
+            "transfers",
+            "status IN (?, ?)",
+            arrayOf(TransferStatus.COMPLETED.name, TransferStatus.CANCELLED.name)
+        )
+        _persistedTransfers.value = queryAllTransfers()
     }
 
     @Synchronized
@@ -243,6 +370,18 @@ class VaultDatabase(
                 }
                 db.insertWithOnConflict("files", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
+            for (note in snapshot.notes) {
+                val enc = VaultCrypto.encryptString(metadataKey, json.encodeToString(note), "note:${note.id}")
+                val cv = ContentValues().apply {
+                    put("id", note.id)
+                    put("folder_id", note.folderId)
+                    put("is_pinned", if (note.isPinned) 1 else 0)
+                    put("is_trashed", if (note.isTrashed) 1 else 0)
+                    put("updated_at_ms", note.updatedAtMs)
+                    put("payload_enc", enc)
+                }
+                db.insertWithOnConflict("notes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
             if (snapshot.backupBuckets.isNotEmpty()) {
                 for (b in snapshot.backupBuckets) {
                     val enc = VaultCrypto.encryptString(metadataKey, json.encodeToString(b), "bucket:${b.bucketId}")
@@ -260,16 +399,20 @@ class VaultDatabase(
         reloadAllFlows()
     }
 
-    fun computeStats(thumbsDir: File, secureTmpDir: File): VaultStorageStats {
+    fun computeStats(thumbsDir: File, secureTmpDir: File, offlineDir: File? = null): VaultStorageStats {
         val allFiles = _files.value
-        val allFolders = _folders.value
+        val activeNotes = _notes.value.filterNot { it.isTrashed }
         val activeFiles = allFiles.filterNot { it.isTrashed }
         val trashedList = allFiles.filter { it.isTrashed }
         val cacheBytes = (thumbsDir.listFiles()?.sumOf { it.length() } ?: 0L) +
             (secureTmpDir.listFiles()?.sumOf { it.length() } ?: 0L)
+        val offlineBytes = offlineDir?.listFiles()?.sumOf { it.length() } ?: 0L
         return VaultStorageStats(
             totalFiles = activeFiles.size,
-            totalFolders = allFolders.count { !it.isTrashed },
+            totalFolders = _folders.value.count { !it.isTrashed },
+            totalNotes = activeNotes.size,
+            offlinePinnedFiles = activeFiles.count { it.keepOffline },
+            ocrIndexedFiles = activeFiles.count { it.ocrText.isNotBlank() },
             trashedFiles = trashedList.size,
             totalBytesStoredOnTelegram = activeFiles.sumOf { it.sizeBytes },
             imageCount = activeFiles.count { it.category == MediaCategory.IMAGE },
@@ -284,11 +427,12 @@ class VaultDatabase(
             }.sumOf { it.sizeBytes },
             audioBytes = activeFiles.filter { it.category == MediaCategory.AUDIO }.sumOf { it.sizeBytes },
             trashedBytes = trashedList.sumOf { it.sizeBytes },
-            localCacheBytes = cacheBytes
+            localCacheBytes = cacheBytes,
+            offlinePinnedBytes = offlineBytes
         )
     }
 
     companion object {
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

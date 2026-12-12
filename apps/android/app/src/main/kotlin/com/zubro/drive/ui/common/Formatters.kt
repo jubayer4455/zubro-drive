@@ -1,7 +1,6 @@
 package com.zubro.drive.ui.common
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -18,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.zubro.drive.ui.theme.VaultBorder
 import com.zubro.drive.ui.theme.VaultEmerald
@@ -61,8 +61,12 @@ fun formatDateGroupHeader(epochMs: Long): String {
 
 data class PasswordStrength(val score: Int, val label: String, val color: Color)
 
-fun evaluatePasswordStrength(pw: String): PasswordStrength {
-    if (pw.isEmpty()) return PasswordStrength(0, "Enter at least 8 characters", Color(0xFF6B7280))
+fun evaluatePasswordStrength(
+    pw: String,
+    strongColor: Color = Color(0xFF09090B),
+    midColor: Color = Color(0xFF52525B)
+): PasswordStrength {
+    if (pw.isEmpty()) return PasswordStrength(0, "Minimum 8 characters", Color(0xFF71717A))
     var score = 0
     if (pw.length >= 8) score++
     if (pw.length >= 12) score++
@@ -71,10 +75,10 @@ fun evaluatePasswordStrength(pw: String): PasswordStrength {
     if (pw.any { !it.isLetterOrDigit() }) score++
 
     return when {
-        pw.length < 8 -> PasswordStrength(1, "Too short (min 8 chars)", Color(0xFFEF4444))
-        score <= 2 -> PasswordStrength(2, "Fair — add numbers or symbols", Color(0xFFF59E0B))
-        score == 3 -> PasswordStrength(3, "Good", Color(0xFF38BDF8))
-        else -> PasswordStrength(4, "Strong AES-256 Vault Key", VaultEmerald)
+        pw.length < 8 -> PasswordStrength(1, "Too short (min 8 chars)", Color(0xFFDC2626))
+        score <= 2 -> PasswordStrength(2, "Fair — add numbers or symbols", Color(0xFFB45309))
+        score == 3 -> PasswordStrength(3, "Good", midColor)
+        else -> PasswordStrength(4, "Strong 256-bit Vault Key", strongColor)
     }
 }
 
@@ -90,10 +94,10 @@ fun StatusPill(
         modifier = modifier,
         color = container,
         shape = RoundedCornerShape(99.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, VaultBorder)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -109,6 +113,7 @@ fun StatusPill(
                 text = text,
                 style = MaterialTheme.typography.labelMedium,
                 fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
                 color = accent
             )
         }
@@ -123,7 +128,7 @@ fun SectionCard(
     Surface(
         modifier = modifier,
         color = VaultSurfaceElevated,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.dp, VaultBorder)
     ) {
         Box(modifier = Modifier.padding(16.dp)) {

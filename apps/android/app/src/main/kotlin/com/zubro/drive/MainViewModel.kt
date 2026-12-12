@@ -11,10 +11,16 @@ import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zubro.drive.data.auth.AppUiPreferences
+import com.zubro.drive.data.auth.AppUiPreferencesStore
+import com.zubro.drive.data.auth.UnlockOutcome
 import com.zubro.drive.data.auth.VaultAccountRegistry
 import com.zubro.drive.data.auth.VaultProfile
+import com.zubro.drive.data.db.AppThemeMode
 import com.zubro.drive.data.db.BackupBucketConfig
+import com.zubro.drive.data.db.EncryptedNote
 import com.zubro.drive.data.db.MediaCategory
+import com.zubro.drive.data.db.StealthLauncherAlias
 import com.zubro.drive.data.db.TransferItem
 import com.zubro.drive.data.db.VaultDatabase
 import com.zubro.drive.data.db.VaultFile
@@ -23,10 +29,18 @@ import com.zubro.drive.data.db.VaultStorageStats
 import com.zubro.drive.engine.AutoBackupSignal
 import com.zubro.drive.engine.AutoBackupWorkScheduler
 import com.zubro.drive.engine.DeviceMediaBucket
+import com.zubro.drive.engine.EncryptedVaultMediaDataSource
+import com.zubro.drive.engine.FreeUpSpaceManager
+import com.zubro.drive.engine.LockedDepositManager
 import com.zubro.drive.engine.MediaAutoBackupScanner
+import com.zubro.drive.engine.SealedPackageManager
+import com.zubro.drive.engine.SpaceCleanerSummary
+import com.zubro.drive.engine.StealthLauncherManager
 import com.zubro.drive.engine.ThumbnailCryptoHelper
 import com.zubro.drive.engine.TransferEngine
 import com.zubro.drive.engine.TransferNotificationHelper
+import com.zubro.drive.engine.UpdateCheckState
+import com.zubro.drive.engine.UpdateChecker
 import com.zubro.drive.engine.VaultRecoveryManager
 import com.zubro.drive.security.ActiveVaultSession
 import com.zubro.drive.security.BiometricKeyManager
@@ -47,7 +61,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class DriveTab {
     DRIVE,
@@ -63,6 +79,8 @@ enum class DriveFilter {
     VIDEOS,
     DOCUMENTS,
     AUDIO,
+    NOTES,
+    OFFLINE,
     TRASH
 }
 
@@ -75,11 +93,14 @@ enum class SortOption {
 data class DriveUiState(
     val accounts: List<VaultProfile> = emptyList(),
     val activeProfile: VaultProfile? = null,
+    val isDecoyMode: Boolean = false,
+    val uiPrefs: AppUiPreferences = AppUiPreferences(),
     val selectedTab: DriveTab = DriveTab.DRIVE,
     val currentFolderId: String? = null,
     val folderPath: List<VaultFolder> = emptyList(),
     val visibleFolders: List<VaultFolder> = emptyList(),
     val visibleFiles: List<VaultFile> = emptyList(),
+    val visibleNotes: List<EncryptedNote> = emptyList(),
     val allActiveFolders: List<VaultFolder> = emptyList(),
     val allPhotosAndVideos: List<VaultFile> = emptyList(),
     val selectedFolderIds: Set<String> = emptySet(),
@@ -97,6 +118,10 @@ data class DriveUiState(
     val enabledBucketIds: Set<String> = emptySet(),
     val selectedViewerFile: VaultFile? = null,
     val viewerReadyLocalFile: File? = null,
+    val viewerMediaDataSourceFactory: EncryptedVaultMediaDataSource.Factory? = null,
+    val updateState: UpdateCheckState = UpdateCheckState(),
+    val spaceCleanerSummary: SpaceCleanerSummary? = null,
+    val pendingLockedDepositsCount: Int = 0,
     val isBusy: Boolean = false,
     val statusBanner: String? = null,
     val errorBanner: String? = null,
@@ -112,8 +137,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     val registry = VaultAccountRegistry(appContext)
+    private val uiPrefsStore = AppUiPreferencesStore(appContext)
 
-    private val _uiState = MutableStateFlow(DriveUiState(accounts = registry.listAccounts()))
+    private val _uiState = MutableStateFlow(
+        DriveUiState(
+            accounts = registry.listAccounts(),
+            uiPrefs = uiPrefsStore.load().copy(
+                stealthAlias = StealthLauncherManager.currentAlias(appContext)
+            )
+        )
+    )
     val uiState: StateFlow<DriveUiState> = _uiState.asStateFlow()
 
     private var activeDb: VaultDatabase? = null
@@ -126,6 +159,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var transferObserverJob: Job? = null
 
     private val queryTrigger = MutableStateFlow(0)
+    private val uploadsSinceAutoPin = AtomicInteger(0)
 
     init {
         viewModelScope.launch {
@@ -136,8 +170,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             accounts = registry.listAccounts(),
                             activeProfile = null,
+                            isDecoyMode = false,
                             visibleFolders = emptyList(),
                             visibleFiles = emptyList(),
+                            visibleNotes = emptyList(),
                             allActiveFolders = emptyList(),
                             allPhotosAndVideos = emptyList(),
                             selectedFolderIds = emptySet(),
@@ -147,7 +183,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             tgUser = null,
                             candidateChannels = emptyList(),
                             selectedViewerFile = null,
-                            viewerReadyLocalFile = null
+                            viewerReadyLocalFile = null,
+                            viewerMediaDataSourceFactory = null,
+                            spaceCleanerSummary = null,
+                            pendingLockedDepositsCount = 0
                         )
                     }
                 } else {
@@ -155,6 +194,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        checkForAppUpdate(silent = true)
     }
 
     private fun teardownRuntime() {
@@ -180,20 +220,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         teardownRuntime()
         val db = VaultDatabase(appContext, session.vaultRootDir, session.metadataKey)
         activeDb = db
+        uploadsSinceAutoPin.set(0)
 
+        if (session.isDecoyMode && db.folders.value.isEmpty() && db.notes.value.isEmpty()) {
+            seedDecoyStarterData(db)
+        }
+
+        val lockedPending = LockedDepositManager.countPendingDeposits(session.vaultRootDir)
         _uiState.update {
             it.copy(
                 accounts = registry.listAccounts(),
                 activeProfile = session.profile,
+                isDecoyMode = session.isDecoyMode,
                 currentFolderId = null,
                 filter = DriveFilter.ALL,
                 searchQuery = "",
                 selectedFolderIds = emptySet(),
-                selectedFileIds = emptySet()
+                selectedFileIds = emptySet(),
+                pendingLockedDepositsCount = lockedPending,
+                transfers = db.persistedTransfers.value
             )
         }
 
-        if (session.profile.telegramApiId > 0 && session.profile.telegramApiHash.isNotBlank()) {
+        if (!session.isDecoyMode &&
+            session.profile.telegramApiId > 0 &&
+            session.profile.telegramApiHash.isNotBlank()
+        ) {
             startTdLib(session, session.profile.telegramApiId, session.profile.telegramApiHash)
         }
 
@@ -205,14 +257,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             combine(
                 db.folders,
                 db.files,
+                db.notes,
                 db.backupBuckets,
                 queryTrigger
-            ) { folders, files, buckets, _ ->
-                Triple(folders, files, buckets)
-            }.collect { (folders, files, buckets) ->
-                recomputeDriveLists(session, db, folders, files, buckets)
+            ) { folders, files, notes, buckets, _ ->
+                SnapshotData(folders, files, notes, buckets)
+            }.collect { data ->
+                recomputeDriveLists(session, db, data.folders, data.files, data.notes, data.buckets)
             }
         }
+    }
+
+    private data class SnapshotData(
+        val folders: List<VaultFolder>,
+        val files: List<VaultFile>,
+        val notes: List<EncryptedNote>,
+        val buckets: List<BackupBucketConfig>
+    )
+
+    private fun seedDecoyStarterData(db: VaultDatabase) {
+        val now = System.currentTimeMillis()
+        val sampleFolder = VaultFolder(id = UUID.randomUUID().toString(), name = "Receipts", updatedAtMs = now)
+        db.upsertFolder(sampleFolder)
+        db.upsertNote(
+            EncryptedNote(
+                id = UUID.randomUUID().toString(),
+                title = "Monthly Groceries",
+                content = "Rice 5kg, Olive oil, Coffee beans, Eggs, Mineral water",
+                isPinned = true,
+                createdAtMs = now,
+                updatedAtMs = now
+            )
+        )
+        db.upsertNote(
+            EncryptedNote(
+                id = UUID.randomUUID().toString(),
+                title = "Reading List",
+                content = "Designing Data-Intensive Applications\nClean Architecture",
+                createdAtMs = now - 3_600_000L,
+                updatedAtMs = now - 3_600_000L
+            )
+        )
     }
 
     private fun startTdLib(session: ActiveVaultSession, apiId: Int, apiHash: String) {
@@ -229,7 +314,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         val repo = TelegramVaultRepository(client)
         val db = activeDb ?: return
-        val engine = TransferEngine(appContext, session, db = db, telegramRepo = repo)
+        val engine = TransferEngine(
+            context = appContext,
+            session = session,
+            db = db,
+            telegramRepo = repo,
+            onUploadCommitted = {
+                maybeAutoPinIndex(session, db, repo)
+            }
+        )
 
         tdClient = client
         tgRepo = repo
@@ -241,6 +334,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(tgAuthState = auth) }
                 if (auth is TgAuthState.Ready) {
                     loadTelegramIdentityAndChannels()
+                    val synced = engine.processPendingLockedDeposits()
+                    if (synced > 0) {
+                        _uiState.update {
+                            it.copy(
+                                pendingLockedDepositsCount = LockedDepositManager.countPendingDeposits(session.vaultRootDir),
+                                statusBanner = "Uploaded $synced sealed background backup(s)"
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -252,11 +354,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun maybeAutoPinIndex(
+        session: ActiveVaultSession,
+        db: VaultDatabase,
+        repo: TelegramVaultRepository
+    ) {
+        if (session.isDecoyMode || session.profile.vaultChatId == 0L) return
+        val interval = session.profile.autoIndexPinEveryN
+        if (interval <= 0) return
+        val count = uploadsSinceAutoPin.incrementAndGet()
+        if (count >= interval) {
+            uploadsSinceAutoPin.set(0)
+            runCatching {
+                VaultRecoveryManager.backupVaultIndexToTelegram(
+                    session = session,
+                    db = db,
+                    repo = repo,
+                    masterPassword = null
+                )
+            }
+        }
+    }
+
     private fun recomputeDriveLists(
         session: ActiveVaultSession,
         db: VaultDatabase,
         allFolders: List<VaultFolder>,
         allFiles: List<VaultFile>,
+        allNotes: List<EncryptedNote>,
         buckets: List<BackupBucketConfig>
     ) {
         val state = _uiState.value
@@ -281,7 +406,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val filteredFiles = allFiles.filter { file ->
             val trashOk = file.isTrashed == inTrash
-            val searchMatch = q.isBlank() || file.name.lowercase().contains(q)
+            val searchMatch = q.isBlank() ||
+                file.name.lowercase().contains(q) ||
+                file.ocrText.lowercase().contains(q)
             val filterMatch = when (state.filter) {
                 DriveFilter.ALL -> if (q.isNotBlank()) true else file.folderId == state.currentFolderId
                 DriveFilter.STARRED -> file.isStarred
@@ -291,9 +418,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     file.category == MediaCategory.ARCHIVE ||
                     file.category == MediaCategory.OTHER
                 DriveFilter.AUDIO -> file.category == MediaCategory.AUDIO
+                DriveFilter.OFFLINE -> file.keepOffline
+                DriveFilter.NOTES -> false
                 DriveFilter.TRASH -> true
             }
             trashOk && searchMatch && filterMatch
+        }
+
+        val filteredNotes = allNotes.filter { note ->
+            val trashOk = note.isTrashed == inTrash
+            val searchMatch = q.isBlank() ||
+                note.title.lowercase().contains(q) ||
+                note.content.lowercase().contains(q)
+            val scopeMatch = when (state.filter) {
+                DriveFilter.NOTES -> true
+                DriveFilter.STARRED -> note.isPinned
+                DriveFilter.ALL -> if (q.isNotBlank()) true else note.folderId == state.currentFolderId
+                DriveFilter.TRASH -> true
+                else -> false
+            }
+            trashOk && searchMatch && scopeMatch
         }
 
         val sortedFolders = when (state.sort) {
@@ -318,10 +462,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 folderPath = breadcrumbs,
                 visibleFolders = sortedFolders,
                 visibleFiles = sortedFiles,
+                visibleNotes = filteredNotes,
                 allActiveFolders = allFolders.filterNot { f -> f.isTrashed }.sortedBy { f -> f.name.lowercase() },
                 allPhotosAndVideos = timeline,
-                stats = db.computeStats(session.thumbsDir, session.secureTmpDir),
-                enabledBucketIds = buckets.filter { b -> b.enabled }.map { b -> b.bucketId }.toSet()
+                stats = db.computeStats(session.thumbsDir, session.secureTmpDir, session.offlineDir),
+                enabledBucketIds = buckets.filter { b -> b.enabled }.map { b -> b.bucketId }.toSet(),
+                pendingLockedDepositsCount = LockedDepositManager.countPendingDeposits(session.vaultRootDir)
             )
         }
     }
@@ -337,6 +483,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cursor = f.parentId
         }
         return trail.reversed()
+    }
+
+    // ---- Theme & Stealth ----
+
+    fun setThemeMode(mode: AppThemeMode) {
+        val next = _uiState.value.uiPrefs.copy(themeMode = mode)
+        uiPrefsStore.save(next)
+        _uiState.update { it.copy(uiPrefs = next) }
+    }
+
+    fun setStealthLauncherAlias(alias: StealthLauncherAlias) {
+        StealthLauncherManager.applyAlias(appContext, alias)
+        val next = _uiState.value.uiPrefs.copy(stealthAlias = alias)
+        uiPrefsStore.save(next)
+        _uiState.update {
+            it.copy(
+                uiPrefs = next,
+                statusBanner = "Launcher icon updated to '${alias.displayLabel}'"
+            )
+        }
     }
 
     // ---- Account & Auth ----
@@ -375,11 +541,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isBusy = true, errorBanner = null) }
             runCatching {
                 withContext(Dispatchers.Default) {
-                    val (profile, rootKey) = registry.unlockWithPassword(vaultId, password.toCharArray())
-                    try {
-                        VaultSessionManager.openSession(appContext, profile, rootKey)
-                    } finally {
-                        rootKey.fill(0)
+                    val outcome = registry.unlockWithPasswordOrDuress(vaultId, password.toCharArray())
+                    if (outcome is UnlockOutcome.Unlocked) {
+                        try {
+                            VaultSessionManager.openSession(
+                                context = appContext,
+                                profile = outcome.profile,
+                                masterKey = outcome.rootKey,
+                                isDecoyMode = outcome.isDecoy
+                            )
+                        } finally {
+                            outcome.rootKey.fill(0)
+                        }
                     }
                 }
             }.onFailure { e ->
@@ -419,7 +592,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(errorBanner = msg) }
                 }
             )
-        }.onFailure {
+        }.onFailure { e ->
             _uiState.update { it.copy(errorBanner = "Biometric key invalidated. Unlock with Master Password.") }
         }
     }
@@ -458,6 +631,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.onFailure { e ->
             _uiState.update { it.copy(errorBanner = e.message ?: "Unable to initialize biometric keystore") }
         }
+    }
+
+    fun configureDuressPassword(duressPassword: String) {
+        val session = VaultSessionManager.activeSession.value ?: return
+        if (session.isDecoyMode) return
+        viewModelScope.launch {
+            runCatching {
+                val updated = withContext(Dispatchers.Default) {
+                    registry.configureDuressVault(session.profile.vaultId, duressPassword.toCharArray())
+                }
+                VaultSessionManager.refreshProfile(updated)
+                _uiState.update {
+                    it.copy(
+                        activeProfile = updated,
+                        statusBanner = "Duress password configured — entering it silently opens a decoy vault"
+                    )
+                }
+            }.onFailure { e ->
+                _uiState.update { it.copy(errorBanner = e.message ?: "Unable to configure duress password") }
+            }
+        }
+    }
+
+    fun disableDuressPassword() {
+        val session = VaultSessionManager.activeSession.value ?: return
+        if (session.isDecoyMode) return
+        val updated = registry.disableDuressVault(session.profile.vaultId)
+        VaultSessionManager.refreshProfile(updated)
+        _uiState.update { it.copy(activeProfile = updated, statusBanner = "Duress vault removed") }
     }
 
     fun changeMasterPassword(oldPassword: String, newPassword: String) {
@@ -518,8 +720,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tgRepo = null
 
         val updated = session.profile.copy(
-            telegramApiId = 0,
-            telegramApiHash = "",
+            telegramApiId = BuildConfig.DEFAULT_TG_API_ID,
+            telegramApiHash = BuildConfig.DEFAULT_TG_API_HASH,
             vaultChatId = 0L,
             vaultChatTitle = ""
         )
@@ -531,8 +733,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 tgAuthState = TgAuthState.Uninitialized,
                 tgUser = null,
                 candidateChannels = emptyList(),
-                statusBanner = "API credentials cleared — enter updated API ID & Hash"
+                statusBanner = "API credentials reset"
             )
+        }
+        if (updated.telegramApiId > 0 && updated.telegramApiHash.isNotBlank()) {
+            startTdLib(session, updated.telegramApiId, updated.telegramApiHash)
         }
     }
 
@@ -652,7 +857,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---- Drive, Multi-Select & File Operations ----
+    // ---- Drive, Multi-Select, Notes & File Operations ----
 
     fun selectTab(tab: DriveTab) {
         _uiState.update { it.copy(selectedTab = tab, selectedFolderIds = emptySet(), selectedFileIds = emptySet()) }
@@ -804,6 +1009,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeDb?.upsertFile(file.copy(isStarred = !file.isStarred, updatedAtMs = System.currentTimeMillis()))
     }
 
+    fun toggleKeepOffline(file: VaultFile) {
+        val engine = transferEngine
+        val session = VaultSessionManager.activeSession.value ?: return
+        val db = activeDb ?: return
+        if (file.keepOffline) {
+            session.clearOfflineFile(file.id)
+            db.upsertFile(file.copy(keepOffline = false, updatedAtMs = System.currentTimeMillis()))
+            _uiState.update { it.copy(statusBanner = "Removed '${file.name}' from offline cache") }
+            return
+        }
+        if (engine == null) {
+            _uiState.update { it.copy(errorBanner = "Connect Telegram once to cache file for offline use") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusBanner = "Caching '${file.name}' encrypted offline...") }
+            runCatching {
+                engine.pinOfflineEncryptedChunks(file)
+            }.onSuccess {
+                _uiState.update { it.copy(statusBanner = "Pinned '${file.name}' encrypted in offline vault") }
+            }.onFailure { e ->
+                _uiState.update { it.copy(errorBanner = e.message ?: "Offline pin failed") }
+            }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
     fun trashFile(file: VaultFile) {
         activeDb?.upsertFile(file.copy(isTrashed = true, trashedAtMs = System.currentTimeMillis()))
     }
@@ -822,8 +1054,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     repo.deleteMessages(file.telegramChatId, file.chunks.map { it.messageId })
                 }
             }
-            if (session != null && !file.localThumbFile.isNullOrBlank()) {
-                File(session.thumbsDir, file.localThumbFile).delete()
+            if (session != null) {
+                if (!file.localThumbFile.isNullOrBlank()) {
+                    File(session.thumbsDir, file.localThumbFile).delete()
+                }
+                session.clearOfflineFile(file.id)
             }
             db.deleteFilePermanently(file.id)
             _uiState.update { it.copy(statusBanner = "Deleted ${file.name} from vault & Telegram") }
@@ -843,8 +1078,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { repo?.deleteMessages(chatId, msgIds) }
             }
             childFiles.forEach { f ->
-                if (session != null && !f.localThumbFile.isNullOrBlank()) {
-                    File(session.thumbsDir, f.localThumbFile).delete()
+                if (session != null) {
+                    if (!f.localThumbFile.isNullOrBlank()) {
+                        File(session.thumbsDir, f.localThumbFile).delete()
+                    }
+                    session.clearOfflineFile(f.id)
                 }
                 db.deleteFilePermanently(f.id)
             }
@@ -860,19 +1098,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val trashedFiles = db.files.value.filter { it.isTrashed }
             val trashedFolders = db.folders.value.filter { it.isTrashed }
+            val trashedNotes = db.notes.value.filter { it.isTrashed }
             trashedFiles.filter { it.telegramChatId != 0L }.groupBy { it.telegramChatId }.forEach { (chatId, list) ->
                 val msgIds = list.flatMap { f -> f.chunks.map { c -> c.messageId } }
                 runCatching { repo?.deleteMessages(chatId, msgIds) }
             }
             trashedFiles.forEach { f ->
-                if (session != null && !f.localThumbFile.isNullOrBlank()) {
-                    File(session.thumbsDir, f.localThumbFile).delete()
+                if (session != null) {
+                    if (!f.localThumbFile.isNullOrBlank()) {
+                        File(session.thumbsDir, f.localThumbFile).delete()
+                    }
+                    session.clearOfflineFile(f.id)
                 }
                 db.deleteFilePermanently(f.id)
             }
             trashedFolders.forEach { db.deleteFolderPermanently(it.id) }
-            _uiState.update { it.copy(statusBanner = "Emptied trash (${trashedFiles.size} file(s))") }
+            trashedNotes.forEach { db.deleteNotePermanently(it.id) }
+            _uiState.update { it.copy(statusBanner = "Emptied trash (${trashedFiles.size} file(s), ${trashedNotes.size} note(s))") }
         }
+    }
+
+    // ---- Encrypted Notes CRUD ----
+
+    fun saveEncryptedNote(noteId: String?, title: String, content: String, isPinned: Boolean = false) {
+        val db = activeDb ?: return
+        val cleanTitle = title.trim().ifBlank { "Untitled Note" }
+        val now = System.currentTimeMillis()
+        val existing = noteId?.let { id -> db.notes.value.firstOrNull { it.id == id } }
+        val note = EncryptedNote(
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            folderId = existing?.folderId ?: _uiState.value.currentFolderId,
+            title = cleanTitle,
+            content = content,
+            isPinned = existing?.isPinned ?: isPinned,
+            isTrashed = existing?.isTrashed ?: false,
+            createdAtMs = existing?.createdAtMs ?: now,
+            updatedAtMs = now
+        )
+        db.upsertNote(note)
+        _uiState.update { it.copy(statusBanner = "Encrypted note saved") }
+    }
+
+    fun togglePinNote(note: EncryptedNote) {
+        activeDb?.upsertNote(note.copy(isPinned = !note.isPinned, updatedAtMs = System.currentTimeMillis()))
+    }
+
+    fun trashNote(note: EncryptedNote) {
+        activeDb?.upsertNote(note.copy(isTrashed = true, updatedAtMs = System.currentTimeMillis()))
+    }
+
+    fun restoreNote(note: EncryptedNote) {
+        activeDb?.upsertNote(note.copy(isTrashed = false, updatedAtMs = System.currentTimeMillis()))
+    }
+
+    fun deleteNoteForever(note: EncryptedNote) {
+        activeDb?.deleteNotePermanently(note.id)
     }
 
     // ---- Batch Selection Actions ----
@@ -925,14 +1205,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         clearSelection()
     }
 
-    // ---- Uploads & Viewer ----
+    // ---- Share Pack (.zdpack) ----
+
+    fun exportSharePack(files: List<VaultFile>, destUri: Uri, sharePassword: String) {
+        val session = VaultSessionManager.activeSession.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isBusy = true, errorBanner = null) }
+            runCatching {
+                val bytes = SealedPackageManager.createSharePackBytes(session, files, sharePassword.toCharArray())
+                appContext.contentResolver.openOutputStream(destUri)?.use { out ->
+                    out.write(bytes)
+                } ?: throw IllegalStateException("Cannot open destination URI")
+            }.onSuccess {
+                clearSelection()
+                _uiState.update { it.copy(statusBanner = "Exported ${files.size} file(s) as encrypted .zdpack") }
+            }.onFailure { e ->
+                _uiState.update { it.copy(errorBanner = e.message ?: "Share pack export failed") }
+            }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun importSharePack(srcUri: Uri, sharePassword: String) {
+        val session = VaultSessionManager.activeSession.value ?: return
+        val db = activeDb ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isBusy = true, errorBanner = null) }
+            runCatching {
+                val bytes = appContext.contentResolver.openInputStream(srcUri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Cannot read .zdpack file")
+                SealedPackageManager.importSharePackBytes(
+                    packBytes = bytes,
+                    sharePassword = sharePassword.toCharArray(),
+                    session = session,
+                    db = db,
+                    targetFolderId = _uiState.value.currentFolderId
+                )
+            }.onSuccess { count ->
+                _uiState.update { it.copy(statusBanner = "Imported $count encrypted file(s) from .zdpack") }
+            }.onFailure { e ->
+                _uiState.update { it.copy(errorBanner = e.message ?: "Import failed") }
+            }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    // ---- Uploads & Viewer (Streaming + Offline) ----
 
     fun uploadUris(uris: List<Uri>) {
+        val session = VaultSessionManager.activeSession.value ?: return
+        if (session.isDecoyMode) {
+            _uiState.update { it.copy(errorBanner = "Connect Telegram in Settings to upload cloud files") }
+            return
+        }
         val engine = transferEngine ?: run {
             _uiState.update { it.copy(errorBanner = "Connect your Telegram account before uploading") }
             return
         }
-        val session = VaultSessionManager.activeSession.value ?: return
         if (session.profile.vaultChatId == 0L) {
             _uiState.update { it.copy(errorBanner = "Bind a Private Telegram Vault channel first") }
             return
@@ -955,22 +1284,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openFileInViewer(file: VaultFile) {
-        val engine = transferEngine ?: return
-        val cached = engine.getExistingDecryptedFile(file)
-        _uiState.update { it.copy(selectedViewerFile = file, viewerReadyLocalFile = cached) }
-        if (cached == null) {
-            engine.enqueueDownloadToSecureCache(
-                vaultFile = file,
-                onReady = { readyFile ->
-                    if (_uiState.value.selectedViewerFile?.id == file.id) {
-                        _uiState.update { it.copy(viewerReadyLocalFile = readyFile) }
-                    }
-                },
-                onError = { err ->
-                    _uiState.update { it.copy(errorBanner = err) }
-                }
+        val session = VaultSessionManager.activeSession.value ?: return
+        val isStreamableMedia = (file.category == MediaCategory.VIDEO || file.category == MediaCategory.AUDIO) &&
+            file.chunks.isNotEmpty()
+        val streamFactory = if (isStreamableMedia) {
+            EncryptedVaultMediaDataSource.Factory(file, session, tgRepo)
+        } else {
+            null
+        }
+
+        val engine = transferEngine
+        val cached = engine?.getExistingDecryptedFile(file) ?: existingLocalDecrypted(session, file)
+        _uiState.update {
+            it.copy(
+                selectedViewerFile = file,
+                viewerReadyLocalFile = cached,
+                viewerMediaDataSourceFactory = streamFactory
             )
         }
+
+        if (cached != null || isStreamableMedia) return
+
+        // Decrypt from offline vault directly if offline or TransferEngine not started
+        val allOfflinePresent = file.chunks.isNotEmpty() &&
+            file.chunks.all { c -> session.offlineCacheFileFor(file.id, c.chunkIndex).exists() }
+        if (allOfflinePresent) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { decryptFromOfflineChunks(session, file) }
+                    .onSuccess { readyFile ->
+                        if (_uiState.value.selectedViewerFile?.id == file.id) {
+                            _uiState.update { it.copy(viewerReadyLocalFile = readyFile) }
+                        }
+                    }
+                    .onFailure { e -> _uiState.update { it.copy(errorBanner = e.message) } }
+            }
+            return
+        }
+
+        if (engine == null) {
+            _uiState.update { it.copy(errorBanner = "Connect Telegram to open non-offline file") }
+            return
+        }
+
+        engine.enqueueDownloadToSecureCache(
+            vaultFile = file,
+            onReady = { readyFile ->
+                if (_uiState.value.selectedViewerFile?.id == file.id) {
+                    _uiState.update { it.copy(viewerReadyLocalFile = readyFile) }
+                }
+            },
+            onError = { err ->
+                _uiState.update { it.copy(errorBanner = err) }
+            }
+        )
+    }
+
+    private fun existingLocalDecrypted(session: ActiveVaultSession, file: VaultFile): File? {
+        val safeName = file.name.replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+        val target = File(session.secureTmpDir, "${file.id}_$safeName")
+        return if (target.exists() && target.length() == file.sizeBytes) target else null
+    }
+
+    private fun decryptFromOfflineChunks(session: ActiveVaultSession, file: VaultFile): File {
+        val safeName = file.name.replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+        val dest = File(session.secureTmpDir, "${file.id}_$safeName")
+        val tmp = File(session.secureTmpDir, "${file.id}_offline_assemble.tmp")
+        val sorted = file.chunks.sortedBy { it.chunkIndex }
+        val decryptKey = session.resolveFileKey(file)
+        FileOutputStream(tmp).use { fos ->
+            for (chunk in sorted) {
+                val enc = session.offlineCacheFileFor(file.id, chunk.chunkIndex)
+                val aad = "${file.id}:${chunk.chunkIndex}".toByteArray(Charsets.UTF_8)
+                VaultCrypto.decryptFileToStream(decryptKey, enc, fos, aad)
+            }
+        }
+        if (dest.exists()) dest.delete()
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
+        }
+        return dest
     }
 
     fun openAdjacentViewerFile(delta: Int) {
@@ -998,7 +1391,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeViewer() {
-        _uiState.update { it.copy(selectedViewerFile = null, viewerReadyLocalFile = null) }
+        _uiState.update {
+            it.copy(
+                selectedViewerFile = null,
+                viewerReadyLocalFile = null,
+                viewerMediaDataSourceFactory = null
+            )
+        }
     }
 
     fun exportDecryptedToDownloads(file: VaultFile, localDecrypted: File) {
@@ -1055,8 +1454,103 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             fileId = file.id,
             thumbFileName = file.localThumbFile,
             thumbsDir = session.thumbsDir,
-            fileKey = session.resolveFileKey(file.encryptionKeyId)
+            fileKey = session.resolveFileKey(file)
         )
+    }
+
+    // ---- Free Up Phone Space ----
+
+    fun scanReclaimableSpace() {
+        val db = activeDb ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val summary = FreeUpSpaceManager.scanReclaimableMedia(appContext, db)
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    spaceCleanerSummary = summary,
+                    statusBanner = if (summary.items.isEmpty()) {
+                        "No verified duplicate local media found to clean"
+                    } else null
+                )
+            }
+        }
+    }
+
+    fun dismissSpaceCleaner() {
+        _uiState.update { it.copy(spaceCleanerSummary = null) }
+    }
+
+    fun deleteReclaimedMediaLegacy(uris: List<Uri>) {
+        viewModelScope.launch {
+            val deleted = FreeUpSpaceManager.deleteLegacyDirect(appContext, uris)
+            _uiState.update {
+                it.copy(
+                    spaceCleanerSummary = null,
+                    statusBanner = "Freed space by removing $deleted backed-up local file(s)"
+                )
+            }
+        }
+    }
+
+    fun onSpaceCleanerPlatformCompleted(deletedCount: Int) {
+        _uiState.update {
+            it.copy(
+                spaceCleanerSummary = null,
+                statusBanner = "Removed $deletedCount backed-up local photo/video(s) safely"
+            )
+        }
+    }
+
+    // ---- In-App Updater ----
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        viewModelScope.launch {
+            val res = UpdateChecker.checkForUpdate()
+            _uiState.update { state ->
+                val banner = if (!silent && !res.updateAvailable && res.error == null) {
+                    "You are on the latest release (v${res.currentVersion})"
+                } else {
+                    state.statusBanner
+                }
+                val err = if (!silent && res.error != null) res.error else state.errorBanner
+                state.copy(updateState = res, statusBanner = banner, errorBanner = err)
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val current = _uiState.value.updateState
+        if (!current.updateAvailable || current.apkUrl.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(updateState = it.updateState.copy(isDownloading = true, error = null)) }
+            runCatching {
+                val apkFile = UpdateChecker.downloadAndVerifyApk(
+                    context = appContext,
+                    url = current.apkUrl,
+                    expectedSha256 = current.expectedSha256
+                )
+                UpdateChecker.launchInstaller(appContext, apkFile)
+            }.onFailure { e ->
+                _uiState.update {
+                    it.copy(
+                        updateState = it.updateState.copy(isDownloading = false, error = e.message),
+                        errorBanner = e.message ?: "Update failed"
+                    )
+                }
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(updateState = it.updateState.copy(isDownloading = false))
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        val tag = _uiState.value.updateState.tag
+        val nextPrefs = _uiState.value.uiPrefs.copy(dismissedUpdateTag = tag)
+        uiPrefsStore.save(nextPrefs)
+        _uiState.update { it.copy(uiPrefs = nextPrefs) }
     }
 
     // ---- Transfers ----
@@ -1077,6 +1571,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleBucketBackup(bucket: DeviceMediaBucket) {
         val db = activeDb ?: return
+        val session = VaultSessionManager.activeSession.value ?: return
         val current = db.backupBuckets.value.associateBy { it.bucketId }.toMutableMap()
         val prev = current[bucket.bucketId]?.enabled ?: false
         current[bucket.bucketId] = BackupBucketConfig(
@@ -1084,26 +1579,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             bucketName = bucket.bucketName,
             enabled = !prev
         )
-        db.saveBackupBuckets(current.values.toList())
-        val profile = VaultSessionManager.activeSession.value?.profile ?: return
-        if (current.values.any { it.enabled }) {
-            AutoBackupWorkScheduler.schedule(appContext, profile.autoBackupWifiOnly, profile.autoBackupChargingOnly)
+        val bucketList = current.values.toList()
+        db.saveBackupBuckets(bucketList)
+
+        if (session.profile.autoBackupWhileLockedEnabled) {
+            LockedDepositManager.saveLockedBucketConfig(
+                session.vaultRootDir,
+                bucketList,
+                session.profile.autoBackupIncludeVideos
+            )
+        }
+        if (bucketList.any { it.enabled }) {
+            AutoBackupWorkScheduler.schedule(appContext, session.profile.autoBackupWifiOnly, session.profile.autoBackupChargingOnly)
         } else {
             AutoBackupWorkScheduler.cancel(appContext)
         }
     }
 
-    fun updateAutoBackupConstraints(wifiOnly: Boolean, chargingOnly: Boolean, includeVideos: Boolean) {
+    fun updateAutoBackupConstraints(
+        wifiOnly: Boolean,
+        chargingOnly: Boolean,
+        includeVideos: Boolean,
+        whileLocked: Boolean = _uiState.value.activeProfile?.autoBackupWhileLockedEnabled ?: false,
+        autoIndexEveryN: Int = _uiState.value.activeProfile?.autoIndexPinEveryN ?: 5
+    ) {
         val session = VaultSessionManager.activeSession.value ?: return
+        val db = activeDb ?: return
         val updated = session.profile.copy(
             autoBackupWifiOnly = wifiOnly,
             autoBackupChargingOnly = chargingOnly,
-            autoBackupIncludeVideos = includeVideos
+            autoBackupIncludeVideos = includeVideos,
+            autoBackupWhileLockedEnabled = whileLocked,
+            autoIndexPinEveryN = autoIndexEveryN
         )
         registry.updateAccount(updated)
         VaultSessionManager.refreshProfile(updated)
         _uiState.update { it.copy(activeProfile = updated) }
-        if (activeDb?.backupBuckets?.value?.any { it.enabled } == true) {
+
+        if (whileLocked) {
+            LockedDepositManager.saveLockedBucketConfig(session.vaultRootDir, db.backupBuckets.value, includeVideos)
+        } else {
+            LockedDepositManager.clearLockedBucketConfig(session.vaultRootDir)
+        }
+
+        if (db.backupBuckets.value.any { it.enabled }) {
             AutoBackupWorkScheduler.schedule(appContext, wifiOnly, chargingOnly)
         }
     }
@@ -1146,10 +1665,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val session = VaultSessionManager.activeSession.value ?: return
         session.secureTmpDir.listFiles()?.forEach { it.deleteRecursively() }
         queryTrigger.update { it + 1 }
-        _uiState.update { it.copy(statusBanner = "Cleared decrypted temp cache") }
+        _uiState.update { it.copy(statusBanner = "Cleared decrypted temp cache (Offline Vault intact)") }
     }
 
-    fun backupVaultIndexToTelegram(masterPassword: String) {
+    fun backupVaultIndexToTelegram(masterPassword: String? = null) {
         val session = VaultSessionManager.activeSession.value ?: return
         val db = activeDb ?: return
         val repo = tgRepo ?: run {
@@ -1163,7 +1682,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     session = session,
                     db = db,
                     repo = repo,
-                    masterPassword = masterPassword.toCharArray()
+                    masterPassword = masterPassword?.takeIf { it.isNotBlank() }?.toCharArray()
                 )
             }.onSuccess { msgId ->
                 _uiState.update { it.copy(statusBanner = "Encrypted Vault Index backed up & pinned (Msg #$msgId)") }
@@ -1221,7 +1740,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             activeProfile = updatedProfile,
-                            statusBanner = "Imported ${snapshot.files.size} files & ${snapshot.folders.size} folders cleanly"
+                            statusBanner = "Imported ${snapshot.files.size} files, ${snapshot.folders.size} folders & ${snapshot.notes.size} notes"
                         )
                     }
                 } finally {
@@ -1258,7 +1777,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             activeProfile = updatedProfile,
-                            statusBanner = "Restored ${snapshot.files.size} files & ${snapshot.folders.size} folders via keyring"
+                            statusBanner = "Restored ${snapshot.files.size} files, ${snapshot.folders.size} folders & ${snapshot.notes.size} notes via keyring"
                         )
                     }
                 } finally {

@@ -47,7 +47,7 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Build Signed Release APK
+      - name: Build Signed Release ABI APKs
         working-directory: apps/android
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -79,8 +79,14 @@ jobs:
             -PzubroStorePassword="$KS_PASS" \
             -PzubroKeyAlias="$KS_ALIAS" \
             -PzubroKeyPassword="$KS_PASS"
-          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/ZubroDrive-Android.apk"
-          sha256sum "$GITHUB_WORKSPACE/ZubroDrive-Android.apk" > "$GITHUB_WORKSPACE/ZubroDrive-Android.apk.sha256"
+
+          cp app/build/outputs/apk/release/app-universal-release.apk "$GITHUB_WORKSPACE/ZubroDrive-Android.apk"
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "$GITHUB_WORKSPACE/ZubroDrive-arm64-v8a.apk"
+          cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "$GITHUB_WORKSPACE/ZubroDrive-armeabi-v7a.apk"
+
+          (cd "$GITHUB_WORKSPACE" && sha256sum ZubroDrive-Android.apk > ZubroDrive-Android.apk.sha256)
+          (cd "$GITHUB_WORKSPACE" && sha256sum ZubroDrive-arm64-v8a.apk > ZubroDrive-arm64-v8a.apk.sha256)
+          (cd "$GITHUB_WORKSPACE" && sha256sum ZubroDrive-armeabi-v7a.apk > ZubroDrive-armeabi-v7a.apk.sha256)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -88,6 +94,10 @@ jobs:
           path: |
             ZubroDrive-Android.apk
             ZubroDrive-Android.apk.sha256
+            ZubroDrive-arm64-v8a.apk
+            ZubroDrive-arm64-v8a.apk.sha256
+            ZubroDrive-armeabi-v7a.apk
+            ZubroDrive-armeabi-v7a.apk.sha256
 
   release:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
@@ -103,10 +113,16 @@ jobs:
       - name: Compute Release Metadata
         id: meta
         run: |
-          SHA=$(awk '{print $1}' dist/ZubroDrive-Android.apk.sha256)
-          SIZE=$(stat -c%s dist/ZubroDrive-Android.apk)
-          echo "sha256=$SHA" >> $GITHUB_OUTPUT
-          echo "size=$SIZE" >> $GITHUB_OUTPUT
+          SHA_UNIV=$(awk '{print $1}' dist/ZubroDrive-Android.apk.sha256)
+          SHA_ARM64=$(awk '{print $1}' dist/ZubroDrive-arm64-v8a.apk.sha256)
+          SHA_ARMV7=$(awk '{print $1}' dist/ZubroDrive-armeabi-v7a.apk.sha256)
+          SIZE_ARM64=$(stat -c%s dist/ZubroDrive-arm64-v8a.apk)
+          SIZE_UNIV=$(stat -c%s dist/ZubroDrive-Android.apk)
+          echo "sha_univ=$SHA_UNIV" >> $GITHUB_OUTPUT
+          echo "sha_arm64=$SHA_ARM64" >> $GITHUB_OUTPUT
+          echo "sha_armv7=$SHA_ARMV7" >> $GITHUB_OUTPUT
+          echo "size_arm64=$SIZE_ARM64" >> $GITHUB_OUTPUT
+          echo "size_univ=$SIZE_UNIV" >> $GITHUB_OUTPUT
           TAG="v${{ env.APP_VERSION }}"
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
@@ -122,11 +138,15 @@ jobs:
             ### ZubroDrive Android Release (v${{ env.APP_VERSION }})
 
             - **Package:** `com.zubro.drive`
-            - **APK File:** `ZubroDrive-Android.apk`
-            - **SHA-256:** `${{ steps.meta.outputs.sha256 }}`
-            - **Size (bytes):** `${{ steps.meta.outputs.size }}`
+            - **Recommended (`arm64-v8a`):** `ZubroDrive-arm64-v8a.apk` (`${{ steps.meta.outputs.size_arm64 }}` bytes · SHA-256: `${{ steps.meta.outputs.sha_arm64 }}`)
+            - **Universal APK:** `ZubroDrive-Android.apk` (`${{ steps.meta.outputs.size_univ }}` bytes · SHA-256: `${{ steps.meta.outputs.sha_univ }}`)
+            - **Legacy 32-bit (`armeabi-v7a`):** `ZubroDrive-armeabi-v7a.apk` (SHA-256: `${{ steps.meta.outputs.sha_armv7 }}`)
 
             Download from [zubrodrive.vercel.app](https://zubrodrive.vercel.app) or directly from the assets below.
           files: |
             dist/ZubroDrive-Android.apk
             dist/ZubroDrive-Android.apk.sha256
+            dist/ZubroDrive-arm64-v8a.apk
+            dist/ZubroDrive-arm64-v8a.apk.sha256
+            dist/ZubroDrive-armeabi-v7a.apk
+            dist/ZubroDrive-armeabi-v7a.apk.sha256

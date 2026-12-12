@@ -24,8 +24,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Visibility
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.zubro.drive.data.auth.VaultProfile
+import com.zubro.drive.data.db.AppThemeMode
 import com.zubro.drive.security.BiometricKeyManager
 import com.zubro.drive.ui.common.StatusPill
 import com.zubro.drive.ui.common.evaluatePasswordStrength
@@ -66,7 +69,7 @@ import com.zubro.drive.ui.theme.VaultBorder
 import com.zubro.drive.ui.theme.VaultCanvas
 import com.zubro.drive.ui.theme.VaultDanger
 import com.zubro.drive.ui.theme.VaultEmerald
-import com.zubro.drive.ui.theme.VaultEmeraldContainer
+import com.zubro.drive.ui.theme.VaultOnAccent
 import com.zubro.drive.ui.theme.VaultSurface
 import com.zubro.drive.ui.theme.VaultSurfaceElevated
 import com.zubro.drive.ui.theme.VaultTextDim
@@ -76,8 +79,10 @@ import com.zubro.drive.ui.theme.VaultTextPrimary
 @Composable
 fun VaultAuthScreen(
     accounts: List<VaultProfile>,
+    themeMode: AppThemeMode,
     errorMessage: String?,
     isBusy: Boolean,
+    onToggleTheme: () -> Unit,
     onCreateAccount: (username: String, displayName: String, password: String, hint: String) -> Unit,
     onUnlockPassword: (vaultId: String, password: String) -> Unit,
     onUnlockBiometrics: (activity: FragmentActivity, profile: VaultProfile) -> Unit,
@@ -98,7 +103,9 @@ fun VaultAuthScreen(
         if (creatingNew) {
             CreateVaultView(
                 hasExistingAccounts = accounts.isNotEmpty(),
+                themeMode = themeMode,
                 errorMessage = errorMessage,
+                onToggleTheme = onToggleTheme,
                 onBackToLogin = {
                     onDismissError()
                     creatingNew = false
@@ -109,8 +116,10 @@ fun VaultAuthScreen(
             UnlockVaultView(
                 accounts = accounts,
                 selected = selectedAccount ?: accounts.first(),
+                themeMode = themeMode,
                 errorMessage = errorMessage,
                 isBusy = isBusy,
+                onToggleTheme = onToggleTheme,
                 onSelectAccount = {
                     onDismissError()
                     selectedAccount = it
@@ -133,7 +142,7 @@ fun VaultAuthScreen(
             title = { Text("Delete local vault @${target.username}?") },
             text = {
                 Text(
-                    "This wipes all local encrypted databases, thumbnails, and Telegram session files for @${target.username} from this device. Files already stored in your Telegram channel remain untouched.",
+                    "This wipes all local encrypted databases, thumbnails, offline pins, and Telegram session files for @${target.username} from this device. Files already stored in Telegram remain intact.",
                     color = VaultTextMuted
                 )
             },
@@ -144,12 +153,12 @@ fun VaultAuthScreen(
                         pendingDelete = null
                     }
                 ) {
-                    Text("Wipe Local Account", color = VaultDanger)
+                    Text("Wipe Local Account", color = VaultDanger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
-                    Text("Cancel")
+                    Text("Cancel", color = VaultTextPrimary)
                 }
             }
         )
@@ -159,7 +168,9 @@ fun VaultAuthScreen(
 @Composable
 private fun CreateVaultView(
     hasExistingAccounts: Boolean,
+    themeMode: AppThemeMode,
     errorMessage: String?,
+    onToggleTheme: () -> Unit,
     onBackToLogin: () -> Unit,
     onCreate: (username: String, displayName: String, password: String, hint: String) -> Unit
 ) {
@@ -170,7 +181,11 @@ private fun CreateVaultView(
     var hint by remember { mutableStateOf("") }
     var showPw by remember { mutableStateOf(false) }
 
-    val strength = remember(password) { evaluatePasswordStrength(password) }
+    val strongTone = VaultEmerald
+    val midTone = VaultTextMuted
+    val strength = remember(password, strongTone, midTone) {
+        evaluatePasswordStrength(password, strongColor = strongTone, midColor = midTone)
+    }
     val mismatch = confirm.isNotEmpty() && password != confirm
 
     Column(
@@ -180,8 +195,20 @@ private fun CreateVaultView(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Spacer(Modifier.height(8.dp))
-        StatusPill(text = "ZERO-KNOWLEDGE VAULT", icon = Icons.Outlined.Shield)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StatusPill(text = "ZERO-KNOWLEDGE VAULT", icon = Icons.Outlined.Shield)
+            IconButton(onClick = onToggleTheme) {
+                Icon(
+                    imageVector = if (themeMode == AppThemeMode.OLED_BLACK) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                    contentDescription = "Switch theme",
+                    tint = VaultTextPrimary
+                )
+            }
+        }
 
         Text(
             text = "Create Isolated Account",
@@ -189,16 +216,16 @@ private fun CreateVaultView(
             color = VaultTextPrimary
         )
         Text(
-            text = "Each account gets its own encrypted index, separate AES-256 keys, and an isolated Telegram session on this phone.",
+            text = "Each account gets its own encrypted index, separate AES-256-GCM keys, and an isolated Telegram session on this phone.",
             style = MaterialTheme.typography.bodyMedium,
             color = VaultTextMuted
         )
 
         if (!errorMessage.isNullOrBlank()) {
             Surface(
-                color = VaultDanger.copy(alpha = 0.14f),
+                color = VaultDanger.copy(alpha = 0.08f),
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, VaultDanger.copy(alpha = 0.45f))
+                border = BorderStroke(1.dp, VaultDanger.copy(alpha = 0.4f))
             ) {
                 Text(
                     text = errorMessage,
@@ -215,6 +242,7 @@ private fun CreateVaultView(
             label = { Text("Display Name") },
             placeholder = { Text("e.g. Jubayer Personal") },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -225,6 +253,7 @@ private fun CreateVaultView(
             placeholder = { Text("e.g. jubayer") },
             prefix = { Text("@", color = VaultTextMuted) },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -233,6 +262,7 @@ private fun CreateVaultView(
             onValueChange = { password = it },
             label = { Text("Master Password (min 8 chars)") },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
             visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(onClick = { showPw = !showPw }) {
@@ -250,7 +280,7 @@ private fun CreateVaultView(
                 progress = { (strength.score / 4f).coerceIn(0f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
+                    .height(5.dp)
                     .clip(RoundedCornerShape(99.dp)),
                 color = strength.color,
                 trackColor = VaultBorder
@@ -267,6 +297,7 @@ private fun CreateVaultView(
             onValueChange = { confirm = it },
             label = { Text("Confirm Master Password") },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
             isError = mismatch,
             supportingText = if (mismatch) {
                 { Text("Passwords do not match", color = VaultDanger) }
@@ -280,18 +311,19 @@ private fun CreateVaultView(
             onValueChange = { hint = it },
             label = { Text("Optional Hint (never stores password)") },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         )
 
         Surface(
             color = VaultSurface,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             border = BorderStroke(1.dp, VaultBorder)
         ) {
             Text(
-                text = "Important: ZubroDrive never uploads your Master Password to any server. If you forget it without biometrics enabled, your encrypted files cannot be recovered.",
+                text = "Important: ZubroDrive never uploads your Master Password to any server. If you forget it without biometrics enabled, encrypted files cannot be recovered.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = VaultAmber,
+                color = VaultTextMuted,
                 modifier = Modifier.padding(12.dp)
             )
         }
@@ -303,7 +335,7 @@ private fun CreateVaultView(
                 .fillMaxWidth()
                 .height(52.dp),
             shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultCanvas)
+            colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
         ) {
             Text("Create Encrypted Vault", fontWeight = FontWeight.Bold)
         }
@@ -314,9 +346,10 @@ private fun CreateVaultView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, VaultBorder)
             ) {
-                Text("Back to Existing Accounts")
+                Text("Back to Existing Accounts", color = VaultTextPrimary)
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -327,8 +360,10 @@ private fun CreateVaultView(
 private fun UnlockVaultView(
     accounts: List<VaultProfile>,
     selected: VaultProfile,
+    themeMode: AppThemeMode,
     errorMessage: String?,
     isBusy: Boolean,
+    onToggleTheme: () -> Unit,
     onSelectAccount: (VaultProfile) -> Unit,
     onUnlockPassword: (vaultId: String, password: String) -> Unit,
     onUnlockBiometrics: (activity: FragmentActivity, profile: VaultProfile) -> Unit,
@@ -359,14 +394,23 @@ private fun UnlockVaultView(
                 Text("ZubroDrive", style = MaterialTheme.typography.headlineMedium, color = VaultTextPrimary)
                 Text("Select an isolated account to unlock", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
             }
-            OutlinedButton(
-                onClick = onCreateNewClick,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, VaultBorder)
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("New")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(onClick = onToggleTheme) {
+                    Icon(
+                        imageVector = if (themeMode == AppThemeMode.OLED_BLACK) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                        contentDescription = "Toggle Light/Dark theme",
+                        tint = VaultTextPrimary
+                    )
+                }
+                OutlinedButton(
+                    onClick = onCreateNewClick,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, VaultBorder)
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = VaultTextPrimary)
+                    Spacer(Modifier.width(4.dp))
+                    Text("New", color = VaultTextPrimary)
+                }
             }
         }
 
@@ -380,9 +424,9 @@ private fun UnlockVaultView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onSelectAccount(acc) },
-                    color = if (isSelected) VaultEmeraldContainer.copy(alpha = 0.5f) else VaultSurface,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, if (isSelected) VaultEmerald else VaultBorder)
+                    color = if (isSelected) VaultSurfaceElevated else VaultSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(if (isSelected) 2.dp else 1.dp, if (isSelected) VaultEmerald else VaultBorder)
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -393,13 +437,13 @@ private fun UnlockVaultView(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(if (isSelected) VaultEmerald else VaultSurfaceElevated),
+                                .background(if (isSelected) VaultEmerald else VaultBorder),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = acc.displayName.take(1).uppercase(),
                                 fontWeight = FontWeight.Bold,
-                                color = if (isSelected) VaultCanvas else VaultTextPrimary
+                                color = if (isSelected) VaultOnAccent else VaultTextPrimary
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -412,14 +456,14 @@ private fun UnlockVaultView(
                                     color = VaultTextMuted
                                 )
                                 Text(
-                                    if (acc.vaultChatId != 0L) "• TG Connected" else "• TG Not Connected",
+                                    if (acc.vaultChatId != 0L) "• TG Ready" else "• Local Only",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (acc.vaultChatId != 0L) VaultEmerald else VaultTextDim
+                                    color = if (acc.vaultChatId != 0L) VaultTextPrimary else VaultTextDim
                                 )
                             }
                         }
                         IconButton(onClick = { onRequestDelete(acc) }) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Wipe account", tint = VaultTextDim)
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete local vault", tint = VaultTextDim)
                         }
                     }
                 }
@@ -428,19 +472,17 @@ private fun UnlockVaultView(
 
         Surface(
             color = VaultSurfaceElevated,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, VaultBorder)
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, VaultBorder),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = VaultEmerald, modifier = Modifier.size(18.dp))
-                    Text("Unlock @${selected.username}", style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = VaultTextPrimary, modifier = Modifier.size(18.dp))
+                    Text("Unlock @${selected.username}", style = MaterialTheme.typography.titleMedium, color = VaultTextPrimary)
                 }
 
                 if (!errorMessage.isNullOrBlank()) {
@@ -451,47 +493,45 @@ private fun UnlockVaultView(
                     value = password,
                     onValueChange = { password = it },
                     label = { Text("Master Password") },
+                    supportingText = if (selected.passwordHint.isNotBlank()) {
+                        { Text("Hint: ${selected.passwordHint}", color = VaultTextMuted) }
+                    } else null,
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { showPw = !showPw }) {
                             Icon(
                                 imageVector = if (showPw) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = "Toggle password"
+                                contentDescription = "Toggle visibility"
                             )
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (selected.passwordHint.isNotBlank()) {
-                    Text("Hint: ${selected.passwordHint}", style = MaterialTheme.typography.bodyMedium, color = VaultTextDim)
-                }
-
-                Button(
-                    onClick = { onUnlockPassword(selected.vaultId, password) },
-                    enabled = !isBusy && password.isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultCanvas)
-                ) {
-                    Text(if (isBusy) "Deriving AES-256 Key..." else "Unlock Vault", fontWeight = FontWeight.Bold)
-                }
-
-                if (bioReady && activity != null) {
-                    OutlinedButton(
-                        onClick = { onUnlockBiometrics(activity, selected) },
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onUnlockPassword(selected.vaultId, password) },
+                        enabled = !isBusy && password.isNotEmpty(),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.5f))
+                            .weight(1f)
+                            .height(50.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
                     ) {
-                        Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = VaultEmerald)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Unlock with Fingerprint", color = VaultEmerald)
+                        Text(if (isBusy) "Decrypting..." else "Unlock Vault", fontWeight = FontWeight.Bold)
+                    }
+
+                    if (bioReady && activity != null) {
+                        OutlinedButton(
+                            onClick = { onUnlockBiometrics(activity, selected) },
+                            modifier = Modifier.height(50.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, VaultBorder)
+                        ) {
+                            Icon(Icons.Outlined.Fingerprint, contentDescription = "Biometric unlock", tint = VaultTextPrimary)
+                        }
                     }
                 }
             }

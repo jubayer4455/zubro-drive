@@ -6,11 +6,17 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
 import javax.crypto.CipherOutputStream
+import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -23,6 +29,8 @@ import javax.crypto.spec.SecretKeySpec
  * - Key derivation: PBKDF2WithHmacSHA256 (210,000 iterations, 16-byte random salt).
  * - Domain subkey expansion: HMAC-SHA256 HKDF-Expand style key separation.
  * - Authenticated encryption: AES-256-GCM (12-byte random IV + 128-bit tag + optional AAD).
+ * - Sealed background deposit: Ephemeral-Static ECDH (secp256r1) + HKDF + AES-256-GCM so background
+ *   backup workers can seal new files using only the vault's public key while locked.
  */
 object VaultCrypto {
 
@@ -64,6 +72,90 @@ object VaultCrypto {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
         return mac.doFinal(data)
+    }
+
+    /**
+     * Generates a P-256 (secp256r1) EC keypair for write-only sealed background deposits.
+     * Returns Pair(publicKeySpkiB64, privateKeyPkcs8B64).
+     */
+    fun generateDepositKeyPair(): Pair<String, String> {
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"), secureRandom)
+        val kp = kpg.generateKeyPair()
+        return androidBase64Encode(kp.public.encoded) to androidBase64Encode(kp.private.encoded)
+    }
+
+    /**
+     * Seals [plaintext] under [publicKeySpkiB64] using ephemeral-static ECDH + HKDF-SHA256 + AES-256-GCM.
+     * Wire format: [4-byte "ZSC1"][4-byte ephPubLen][ephPubSPKI][AES-GCM(IV + ciphertext + tag)].
+     */
+    fun sealForDepositPublicKey(
+        publicKeySpkiB64: String,
+        plaintext: ByteArray,
+        aad: ByteArray? = null
+    ): ByteArray {
+        val kf = KeyFactory.getInstance("EC")
+        val recipientPub = kf.generatePublic(X509EncodedKeySpec(androidBase64Decode(publicKeySpkiB64)))
+
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"), secureRandom)
+        val ephemeral = kpg.generateKeyPair()
+
+        val ka = KeyAgreement.getInstance("ECDH")
+        ka.init(ephemeral.private)
+        ka.doPhase(recipientPub, true)
+        val sharedSecret = ka.generateSecret()
+
+        val ephPubBytes = ephemeral.public.encoded
+        val symKey = hmacSha256(sharedSecret, "ZUBRO_ECIES_V1".toByteArray(Charsets.UTF_8) + ephPubBytes)
+        return try {
+            val encPayload = encryptBytes(symKey, plaintext, aad)
+            ByteBuffer.allocate(4 + 4 + ephPubBytes.size + encPayload.size)
+                .put("ZSC1".toByteArray(Charsets.US_ASCII))
+                .putInt(ephPubBytes.size)
+                .put(ephPubBytes)
+                .put(encPayload)
+                .array()
+        } finally {
+            sharedSecret.fill(0)
+            symKey.fill(0)
+        }
+    }
+
+    fun unsealWithDepositPrivateKey(
+        privateKeyPkcs8B64: String,
+        sealedBytes: ByteArray,
+        aad: ByteArray? = null
+    ): ByteArray {
+        require(sealedBytes.size > 16) { "Corrupt sealed payload" }
+        val buf = ByteBuffer.wrap(sealedBytes)
+        val magic = ByteArray(4)
+        buf.get(magic)
+        require(magic.contentEquals("ZSC1".toByteArray(Charsets.US_ASCII))) {
+            "Unsupported sealed deposit version"
+        }
+        val ephLen = buf.int
+        require(ephLen in 32..512 && buf.remaining() > ephLen) { "Invalid ephemeral public key length" }
+        val ephPubBytes = ByteArray(ephLen)
+        buf.get(ephPubBytes)
+        val encPayload = ByteArray(buf.remaining())
+        buf.get(encPayload)
+
+        val kf = KeyFactory.getInstance("EC")
+        val privKey = kf.generatePrivate(PKCS8EncodedKeySpec(androidBase64Decode(privateKeyPkcs8B64)))
+        val ephPub = kf.generatePublic(X509EncodedKeySpec(ephPubBytes))
+
+        val ka = KeyAgreement.getInstance("ECDH")
+        ka.init(privKey)
+        ka.doPhase(ephPub, true)
+        val sharedSecret = ka.generateSecret()
+        val symKey = hmacSha256(sharedSecret, "ZUBRO_ECIES_V1".toByteArray(Charsets.UTF_8) + ephPubBytes)
+        return try {
+            decryptBytes(symKey, encPayload, aad)
+        } finally {
+            sharedSecret.fill(0)
+            symKey.fill(0)
+        }
     }
 
     fun encryptBytes(key: ByteArray, plaintext: ByteArray, aad: ByteArray? = null): ByteArray {

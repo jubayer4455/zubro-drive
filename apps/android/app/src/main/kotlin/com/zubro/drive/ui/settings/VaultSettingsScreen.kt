@@ -22,13 +22,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,39 +52,54 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import com.zubro.drive.BuildConfig
 import com.zubro.drive.DriveUiState
+import com.zubro.drive.data.db.AppThemeMode
+import com.zubro.drive.data.db.StealthLauncherAlias
 import com.zubro.drive.engine.DeviceMediaBucket
 import com.zubro.drive.telegram.TgAuthState
 import com.zubro.drive.ui.common.SectionCard
 import com.zubro.drive.ui.common.formatBytes
 import com.zubro.drive.ui.theme.VaultAmber
-import com.zubro.drive.ui.theme.VaultBlue
 import com.zubro.drive.ui.theme.VaultBorder
-import com.zubro.drive.ui.theme.VaultCanvas
 import com.zubro.drive.ui.theme.VaultDanger
 import com.zubro.drive.ui.theme.VaultEmerald
+import com.zubro.drive.ui.theme.VaultOnAccent
 import com.zubro.drive.ui.theme.VaultSurface
 import com.zubro.drive.ui.theme.VaultSurfaceElevated
+import com.zubro.drive.ui.theme.VaultTextDim
 import com.zubro.drive.ui.theme.VaultTextMuted
 import com.zubro.drive.ui.theme.VaultTextPrimary
 
 @Composable
 fun VaultSettingsScreen(
     state: DriveUiState,
+    onSetThemeMode: (AppThemeMode) -> Unit,
+    onSetStealthAlias: (StealthLauncherAlias) -> Unit,
     onToggleBiometrics: (FragmentActivity, Boolean) -> Unit,
     onChangeMasterPassword: (oldPw: String, newPw: String) -> Unit,
+    onConfigureDuressPassword: (duressPw: String) -> Unit,
+    onDisableDuressPassword: () -> Unit,
     onUpdateSecurityPrefs: (flagSecure: Boolean, autoLockMinutes: Int) -> Unit,
     onToggleBucket: (DeviceMediaBucket) -> Unit,
-    onUpdateAutoBackupPrefs: (wifiOnly: Boolean, chargingOnly: Boolean, includeVideos: Boolean) -> Unit,
+    onUpdateAutoBackupPrefs: (
+        wifiOnly: Boolean,
+        chargingOnly: Boolean,
+        includeVideos: Boolean,
+        whileLocked: Boolean,
+        autoIndexEveryN: Int
+    ) -> Unit,
     onRunAutoBackupNow: () -> Unit,
-    onBackupIndexToTelegram: (masterPassword: String) -> Unit,
+    onScanSpaceCleaner: () -> Unit,
+    onCheckForUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onBackupIndexNowAuto: () -> Unit,
     onExportOfflineIndexRequest: (masterPassword: String) -> Unit,
     onImportOfflineIndexRequest: (masterPassword: String) -> Unit,
     onClearTempCache: () -> Unit,
@@ -94,6 +112,7 @@ fun VaultSettingsScreen(
     val activity = context as? FragmentActivity
 
     var showChangePwDialog by remember { mutableStateOf(false) }
+    var showDuressDialog by remember { mutableStateOf(false) }
     var pendingIndexAction by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -114,23 +133,27 @@ fun VaultSettingsScreen(
                     Column {
                         Text(profile.displayName, style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "@${profile.username} · Keyring ${profile.importedFileKeysWrappedB64.size + 1} key(s)",
+                            "@${profile.username} · Keyring ${profile.importedFileKeysWrappedB64.size + 1} · OCR ${state.stats.ocrIndexedFiles}",
                             style = MaterialTheme.typography.labelMedium,
                             fontFamily = FontFamily.Monospace,
-                            color = VaultEmerald
+                            color = VaultTextMuted
                         )
                     }
-                    OutlinedButton(onClick = onLockOrSwitchAccount, shape = RoundedCornerShape(10.dp)) {
-                        Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                    OutlinedButton(
+                        onClick = onLockOrSwitchAccount,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, VaultBorder)
+                    ) {
+                        Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(16.dp), tint = VaultTextPrimary)
                         Spacer(Modifier.width(6.dp))
-                        Text("Lock / Switch")
+                        Text("Lock / Switch", color = VaultTextPrimary)
                     }
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatMiniTile("Encrypted Storage", formatBytes(state.stats.totalBytesStoredOnTelegram), Modifier.weight(1f))
-                    StatMiniTile("Files / Folders", "${state.stats.totalFiles} / ${state.stats.totalFolders}", Modifier.weight(1f))
-                    StatMiniTile("Local Cache", formatBytes(state.stats.localCacheBytes), Modifier.weight(1f))
+                    StatMiniTile("Encrypted Cloud", formatBytes(state.stats.totalBytesStoredOnTelegram), Modifier.weight(1f))
+                    StatMiniTile("Files / Notes", "${state.stats.totalFiles} / ${state.stats.totalNotes}", Modifier.weight(1f))
+                    StatMiniTile("Offline Vault", formatBytes(state.stats.offlinePinnedBytes), Modifier.weight(1f))
                 }
 
                 val totalBarBytes = (state.stats.imageBytes + state.stats.videoBytes + state.stats.documentBytes + state.stats.audioBytes + state.stats.trashedBytes).coerceAtLeast(1L)
@@ -145,9 +168,9 @@ fun VaultSettingsScreen(
                         ) {
                             val segments = listOf(
                                 state.stats.imageBytes to VaultEmerald,
-                                state.stats.videoBytes to VaultBlue,
-                                state.stats.documentBytes to VaultAmber,
-                                state.stats.audioBytes to Color(0xFFA78BFA),
+                                state.stats.videoBytes to VaultTextMuted,
+                                state.stats.documentBytes to VaultTextDim,
+                                state.stats.audioBytes to VaultBorder,
                                 state.stats.trashedBytes to VaultDanger
                             )
                             segments.forEach { (bytes, color) ->
@@ -168,49 +191,160 @@ fun VaultSettingsScreen(
             }
         }
 
-        // Telegram Connection Status
+        // Monochrome White & Black Appearance + Stealth Icon
         SectionCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Outlined.CloudDone, contentDescription = null, tint = VaultEmerald)
-                    Text("Telegram Vault Channel", style = MaterialTheme.typography.titleMedium)
+                    Icon(Icons.Outlined.Contrast, contentDescription = null, tint = VaultTextPrimary)
+                    Text("White & Black Appearance", style = MaterialTheme.typography.titleMedium)
                 }
-                if (state.tgAuthState is TgAuthState.Ready && profile.vaultChatId != 0L) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        AppThemeMode.LIGHT_WHITE to "White Mode",
+                        AppThemeMode.OLED_BLACK to "OLED Black"
+                    ).forEach { (mode, lbl) ->
+                        val active = state.uiPrefs.themeMode == mode
+                        Surface(
+                            modifier = Modifier.weight(1f).clickable { onSetThemeMode(mode) },
+                            color = if (active) VaultEmerald else VaultSurface,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, if (active) VaultEmerald else VaultBorder)
+                        ) {
+                            Text(
+                                text = lbl,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) VaultOnAccent else VaultTextPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (!state.isDecoyMode) {
+                    Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.VisibilityOff, contentDescription = null, tint = VaultTextMuted, modifier = Modifier.size(18.dp))
+                        Text("Stealth App Icon Disguise", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    }
                     Text(
-                        "Connected as ${state.tgUser?.fullName ?: "Telegram User"} → ${profile.vaultChatTitle}",
+                        "Switch ZubroDrive's home screen launcher icon & label cleanly.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = VaultTextMuted
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onOpenTelegramSetup, shape = RoundedCornerShape(10.dp)) {
-                            Text("Change Channel")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        StealthLauncherAlias.entries.forEach { alias ->
+                            val active = state.uiPrefs.stealthAlias == alias
+                            Surface(
+                                modifier = Modifier.weight(1f).clickable { onSetStealthAlias(alias) },
+                                color = if (active) VaultEmerald else VaultSurface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (active) VaultEmerald else VaultBorder)
+                            ) {
+                                Text(
+                                    text = alias.displayLabel.substringBefore(" "),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) VaultOnAccent else VaultTextMuted,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                )
+                            }
                         }
-                        OutlinedButton(onClick = onDisconnectTelegram, shape = RoundedCornerShape(10.dp)) {
-                            Text("Disconnect", color = VaultDanger)
-                        }
-                    }
-                } else {
-                    Text("Not connected to a Telegram storage channel yet.", style = MaterialTheme.typography.bodyMedium, color = VaultAmber)
-                    Button(
-                        onClick = onOpenTelegramSetup,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultCanvas)
-                    ) {
-                        Text("Connect Telegram", fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        // Security Controls
+        // In-App Software Update Checker
+        if (!state.isDecoyMode) {
+            SectionCard {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = VaultTextPrimary)
+                            Text("App Updates", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = VaultTextMuted)
+                    }
+
+                    if (state.updateState.updateAvailable) {
+                        Text(
+                            "New release ${state.updateState.tag} available (SHA-256 verified).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = VaultTextPrimary,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Button(
+                            onClick = onInstallUpdate,
+                            enabled = !state.updateState.isDownloading,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
+                        ) {
+                            Text(if (state.updateState.isDownloading) "Downloading & Verifying..." else "Download & Install ${state.updateState.tag}", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onCheckForUpdate,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, VaultBorder)
+                        ) {
+                            Text("Check zubrodrive.vercel.app for Updates", color = VaultTextPrimary)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Telegram Connection Status
+        if (!state.isDecoyMode) {
+            SectionCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.CloudDone, contentDescription = null, tint = VaultTextPrimary)
+                        Text("Telegram Vault Channel", style = MaterialTheme.typography.titleMedium)
+                    }
+                    if (state.tgAuthState is TgAuthState.Ready && profile.vaultChatId != 0L) {
+                        Text(
+                            "Connected as ${state.tgUser?.fullName ?: "Telegram User"} → ${profile.vaultChatTitle}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = VaultTextMuted
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onOpenTelegramSetup, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, VaultBorder)) {
+                                Text("Change Channel", color = VaultTextPrimary)
+                            }
+                            OutlinedButton(onClick = onDisconnectTelegram, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, VaultBorder)) {
+                                Text("Disconnect", color = VaultDanger)
+                            }
+                        }
+                    } else {
+                        Text("Not connected to a Telegram storage channel yet.", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
+                        Button(
+                            onClick = onOpenTelegramSetup,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
+                        ) {
+                            Text("Connect Telegram", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Privacy, Zero-Leak & Duress Vault Controls
         SectionCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Outlined.Security, contentDescription = null, tint = VaultEmerald)
+                    Icon(Icons.Outlined.Security, contentDescription = null, tint = VaultTextPrimary)
                     Text("Privacy & Zero-Leak Controls", style = MaterialTheme.typography.titleMedium)
                 }
 
-                if (activity != null) {
+                if (activity != null && !state.isDecoyMode) {
                     SettingSwitchRow(
                         title = "Fingerprint / Biometric Unlock",
                         subtitle = "Hardware-backed AndroidKeyStore AES wrapping",
@@ -221,7 +355,7 @@ fun VaultSettingsScreen(
 
                 SettingSwitchRow(
                     title = "Block Screenshots & Recents (FLAG_SECURE)",
-                    subtitle = "Prevents screen capture & hides app preview in switcher",
+                    subtitle = "Prevents screen capture & hides app preview",
                     checked = profile.flagSecureEnabled,
                     onCheckedChange = { onUpdateSecurityPrefs(it, profile.autoLockMinutes) }
                 )
@@ -232,14 +366,14 @@ fun VaultSettingsScreen(
                         val active = profile.autoLockMinutes == mins
                         Surface(
                             modifier = Modifier.clickable { onUpdateSecurityPrefs(profile.flagSecureEnabled, mins) },
-                            color = if (active) VaultEmerald.copy(alpha = 0.16f) else VaultSurface,
+                            color = if (active) VaultEmerald else VaultSurface,
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, if (active) VaultEmerald else VaultBorder)
                         ) {
                             Text(
                                 text = lbl,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (active) VaultEmerald else VaultTextMuted,
+                                color = if (active) VaultOnAccent else VaultTextMuted,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
@@ -249,75 +383,152 @@ fun VaultSettingsScreen(
                 OutlinedButton(
                     onClick = { showChangePwDialog = true },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, VaultBorder)
                 ) {
-                    Icon(Icons.Outlined.Password, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Password, contentDescription = null, modifier = Modifier.size(18.dp), tint = VaultTextPrimary)
                     Spacer(Modifier.width(8.dp))
-                    Text("Change Master Password")
+                    Text("Change Master Password", color = VaultTextPrimary)
+                }
+
+                if (!state.isDecoyMode) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { showDuressDialog = true },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, VaultBorder)
+                        ) {
+                            Text(
+                                if (profile.duressEnabled) "Reset Duress PIN" else "Set Duress Vault PIN",
+                                color = VaultTextPrimary
+                            )
+                        }
+                        if (profile.duressEnabled) {
+                            OutlinedButton(
+                                onClick = onDisableDuressPassword,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, VaultBorder)
+                            ) {
+                                Text("Disable", color = VaultDanger)
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Auto-Backup Folders
-        SectionCard {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Outlined.PhotoCamera, contentDescription = null, tint = VaultEmerald)
-                    Text("Device Auto-Backup Folders", style = MaterialTheme.typography.titleMedium)
-                }
+        // Auto-Backup Folders & Sealed Deposit Controls
+        if (!state.isDecoyMode) {
+            SectionCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.PhotoCamera, contentDescription = null, tint = VaultTextPrimary)
+                        Text("Auto-Backup & Sealed Deposits", style = MaterialTheme.typography.titleMedium)
+                    }
 
-                SettingSwitchRow(
-                    title = "Wi-Fi Only",
-                    subtitle = "Avoid mobile data charges during sync",
-                    checked = profile.autoBackupWifiOnly,
-                    onCheckedChange = { onUpdateAutoBackupPrefs(it, profile.autoBackupChargingOnly, profile.autoBackupIncludeVideos) }
-                )
-                SettingSwitchRow(
-                    title = "While Charging Only",
-                    subtitle = "Run heavy encryption while plugged in",
-                    checked = profile.autoBackupChargingOnly,
-                    onCheckedChange = { onUpdateAutoBackupPrefs(profile.autoBackupWifiOnly, it, profile.autoBackupIncludeVideos) }
-                )
-                SettingSwitchRow(
-                    title = "Include Videos",
-                    subtitle = "Back up original quality MP4/MOV clips",
-                    checked = profile.autoBackupIncludeVideos,
-                    onCheckedChange = { onUpdateAutoBackupPrefs(profile.autoBackupWifiOnly, profile.autoBackupChargingOnly, it) }
-                )
-
-                if (state.deviceBuckets.isEmpty()) {
-                    Text(
-                        "Grant media permission to view Camera / WhatsApp / Screenshots folders.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = VaultTextMuted
+                    SettingSwitchRow(
+                        title = "Wi-Fi Only",
+                        subtitle = "Avoid mobile data charges during sync",
+                        checked = profile.autoBackupWifiOnly,
+                        onCheckedChange = {
+                            onUpdateAutoBackupPrefs(it, profile.autoBackupChargingOnly, profile.autoBackupIncludeVideos, profile.autoBackupWhileLockedEnabled, profile.autoIndexPinEveryN)
+                        }
                     )
-                } else {
-                    state.deviceBuckets.take(10).forEach { bucket ->
-                        val checked = bucket.bucketId in state.enabledBucketIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onToggleBucket(bucket) }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(checked = checked, onCheckedChange = { onToggleBucket(bucket) })
-                            Text(bucket.bucketName, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                            Text("${bucket.itemCount} items", style = MaterialTheme.typography.labelMedium, color = VaultTextMuted)
+                    SettingSwitchRow(
+                        title = "While Charging Only",
+                        subtitle = "Run heavy encryption while plugged in",
+                        checked = profile.autoBackupChargingOnly,
+                        onCheckedChange = {
+                            onUpdateAutoBackupPrefs(profile.autoBackupWifiOnly, it, profile.autoBackupIncludeVideos, profile.autoBackupWhileLockedEnabled, profile.autoIndexPinEveryN)
+                        }
+                    )
+                    SettingSwitchRow(
+                        title = "Include Videos",
+                        subtitle = "Back up original quality MP4/MOV clips",
+                        checked = profile.autoBackupIncludeVideos,
+                        onCheckedChange = {
+                            onUpdateAutoBackupPrefs(profile.autoBackupWifiOnly, profile.autoBackupChargingOnly, it, profile.autoBackupWhileLockedEnabled, profile.autoIndexPinEveryN)
+                        }
+                    )
+                    SettingSwitchRow(
+                        title = "Stage Sealed Backups When Locked (ECIES)",
+                        subtitle = "Uses only Public Key to encrypt new photos while locked (${state.pendingLockedDepositsCount} staged)",
+                        checked = profile.autoBackupWhileLockedEnabled,
+                        onCheckedChange = {
+                            onUpdateAutoBackupPrefs(profile.autoBackupWifiOnly, profile.autoBackupChargingOnly, profile.autoBackupIncludeVideos, it, profile.autoIndexPinEveryN)
+                        }
+                    )
+
+                    Text("Auto-Pin Recovery Index Interval", style = MaterialTheme.typography.bodyLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(5 to "Every 5 uploads", 10 to "Every 10", 0 to "Manual").forEach { (n, lbl) ->
+                            val active = profile.autoIndexPinEveryN == n
+                            Surface(
+                                modifier = Modifier.clickable {
+                                    onUpdateAutoBackupPrefs(profile.autoBackupWifiOnly, profile.autoBackupChargingOnly, profile.autoBackupIncludeVideos, profile.autoBackupWhileLockedEnabled, n)
+                                },
+                                color = if (active) VaultEmerald else VaultSurface,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (active) VaultEmerald else VaultBorder)
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) VaultOnAccent else VaultTextMuted,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
-                }
 
-                Button(
-                    onClick = onRunAutoBackupNow,
-                    enabled = !state.isBusy && profile.vaultChatId != 0L,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultCanvas)
-                ) {
-                    Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Scan & Back Up New Media Now", fontWeight = FontWeight.Bold)
+                    if (state.deviceBuckets.isEmpty()) {
+                        Text(
+                            "Grant media permission to select Camera / WhatsApp / Screenshots folders.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = VaultTextMuted
+                        )
+                    } else {
+                        state.deviceBuckets.take(10).forEach { bucket ->
+                            val checked = bucket.bucketId in state.enabledBucketIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleBucket(bucket) }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = checked, onCheckedChange = { onToggleBucket(bucket) })
+                                Text(bucket.bucketName, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                Text("${bucket.itemCount} items", style = MaterialTheme.typography.labelMedium, color = VaultTextMuted)
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = onRunAutoBackupNow,
+                            enabled = !state.isBusy && profile.vaultChatId != 0L,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
+                        ) {
+                            Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sync Now", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = onScanSpaceCleaner,
+                            enabled = !state.isBusy,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, VaultBorder)
+                        ) {
+                            Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp), tint = VaultTextPrimary)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Free Space", color = VaultTextPrimary)
+                        }
+                    }
                 }
             }
         }
@@ -326,22 +537,24 @@ fun VaultSettingsScreen(
         SectionCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Outlined.Backup, contentDescription = null, tint = VaultAmber)
-                    Text("Vault Catalog Recovery & Cache", style = MaterialTheme.typography.titleMedium)
+                    Icon(Icons.Outlined.Backup, contentDescription = null, tint = VaultTextPrimary)
+                    Text("Catalog Recovery & Cache", style = MaterialTheme.typography.titleMedium)
                 }
                 Text(
-                    "Back up your encrypted folder tree & decryption keyring either to a pinned Telegram message or as an offline .zdidx file.",
+                    "Pin your encrypted folders, notes & keyring snapshot to Telegram in 1 tap, or save an offline .zdidx file.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = VaultTextMuted
                 )
-                Button(
-                    onClick = { pendingIndexAction = "tg_backup" },
-                    enabled = !state.isBusy && profile.vaultChatId != 0L,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = VaultAmber, contentColor = VaultCanvas)
-                ) {
-                    Text("Back Up & Pin Index to Telegram", fontWeight = FontWeight.Bold)
+                if (!state.isDecoyMode) {
+                    Button(
+                        onClick = onBackupIndexNowAuto,
+                        enabled = !state.isBusy && profile.vaultChatId != 0L,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
+                    ) {
+                        Text("Back Up & Pin Index Now (1-Tap)", fontWeight = FontWeight.Bold)
+                    }
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -349,32 +562,35 @@ fun VaultSettingsScreen(
                         onClick = { pendingIndexAction = "export_file" },
                         enabled = !state.isBusy,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, VaultBorder)
                     ) {
-                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp), tint = VaultTextPrimary)
                         Spacer(Modifier.width(4.dp))
-                        Text("Export .zdidx")
+                        Text("Export .zdidx", color = VaultTextPrimary)
                     }
                     OutlinedButton(
                         onClick = { pendingIndexAction = "import_file" },
                         enabled = !state.isBusy,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, VaultBorder)
                     ) {
-                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp), tint = VaultTextPrimary)
                         Spacer(Modifier.width(4.dp))
-                        Text("Import .zdidx")
+                        Text("Import .zdidx", color = VaultTextPrimary)
                     }
                 }
 
                 OutlinedButton(
                     onClick = onClearTempCache,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, VaultBorder)
                 ) {
-                    Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp), tint = VaultTextPrimary)
                     Spacer(Modifier.width(8.dp))
-                    Text("Clear Decrypted Temp Cache (${formatBytes(state.stats.localCacheBytes)})")
+                    Text("Clear Temp Cache (${formatBytes(state.stats.localCacheBytes)})", color = VaultTextPrimary)
                 }
             }
         }
@@ -391,7 +607,7 @@ fun VaultSettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Only the key wrapper is re-encrypted; your files already on Telegram remain intact.",
+                        "Only the key wrapper is re-encrypted; files already on Telegram remain untouched.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = VaultTextMuted
                     )
@@ -413,28 +629,53 @@ fun VaultSettingsScreen(
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        onChangeMasterPassword(oldPw, newPw)
-                        showChangePwDialog = false
-                    },
+                    onClick = { onChangeMasterPassword(oldPw, newPw); showChangePwDialog = false },
                     enabled = oldPw.isNotEmpty() && newPw.length >= 8
-                ) { Text("Update", color = VaultEmerald) }
+                ) { Text("Update", color = VaultTextPrimary, fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { showChangePwDialog = false }) { Text("Cancel") } }
         )
     }
 
+    if (showDuressDialog) {
+        var dp by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showDuressDialog = false },
+            containerColor = VaultSurfaceElevated,
+            title = { Text("Configure Duress Password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "If forced to unlock @${profile.username}, entering this password silently opens a clean decoy vault instead of your real data.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VaultTextMuted
+                    )
+                    OutlinedTextField(
+                        value = dp,
+                        onValueChange = { dp = it },
+                        label = { Text("Duress Password (min 8 chars)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onConfigureDuressPassword(dp); showDuressDialog = false },
+                    enabled = dp.length >= 8
+                ) { Text("Save Duress PIN", color = VaultTextPrimary, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showDuressDialog = false }) { Text("Cancel") } }
+        )
+    }
+
     pendingIndexAction?.let { action ->
         var pw by remember { mutableStateOf("") }
-        val title = when (action) {
-            "tg_backup" -> "Seal & Pin Telegram Index"
-            "export_file" -> "Seal Offline .zdidx Backup"
-            else -> "Unlock Imported .zdidx Backup"
-        }
+        val title = if (action == "export_file") "Seal Offline .zdidx Backup" else "Unlock Imported .zdidx Backup"
         val subtitle = if (action == "import_file") {
-            "Enter the Master Password that was used when creating that .zdidx backup file."
+            "Enter the Master Password used when creating that .zdidx file."
         } else {
-            "Enter a Master Password (8+ chars) to encrypt the recovery envelope."
+            "Enter a password (8+ chars) to encrypt the offline recovery envelope."
         }
         AlertDialog(
             onDismissRequest = { pendingIndexAction = null },
@@ -456,14 +697,13 @@ fun VaultSettingsScreen(
                 TextButton(
                     onClick = {
                         when (action) {
-                            "tg_backup" -> onBackupIndexToTelegram(pw)
                             "export_file" -> onExportOfflineIndexRequest(pw)
                             "import_file" -> onImportOfflineIndexRequest(pw)
                         }
                         pendingIndexAction = null
                     },
                     enabled = pw.length >= 8
-                ) { Text("Continue", color = VaultEmerald) }
+                ) { Text("Continue", color = VaultTextPrimary, fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { pendingIndexAction = null }) { Text("Cancel") } }
         )

@@ -1,6 +1,8 @@
 package com.zubro.drive.data.auth
 
 import android.content.Context
+import com.zubro.drive.data.db.AppThemeMode
+import com.zubro.drive.data.db.StealthLauncherAlias
 import com.zubro.drive.security.BiometricKeyManager
 import com.zubro.drive.security.VaultCrypto
 import kotlinx.serialization.Serializable
@@ -31,9 +33,25 @@ data class VaultProfile(
     val autoBackupWifiOnly: Boolean = true,
     val autoBackupChargingOnly: Boolean = false,
     val autoBackupIncludeVideos: Boolean = true,
+    val autoBackupWhileLockedEnabled: Boolean = false,
+    val autoIndexPinEveryN: Int = 5,
+    val depositPublicKeyB64: String = "",
+    val wrappedDepositPrivateKeyB64: String = "",
+    val duressEnabled: Boolean = false,
+    val duressSaltB64: String = "",
+    val duressCheckMacB64: String = "",
+    val duressLinkedVaultId: String = "",
+    val isHiddenDecoy: Boolean = false,
     val importedFileKeysWrappedB64: Map<String, String> = emptyMap(),
     val createdAtMs: Long = System.currentTimeMillis(),
     val lastOpenedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class AppUiPreferences(
+    val themeMode: AppThemeMode = AppThemeMode.LIGHT_WHITE,
+    val stealthAlias: StealthLauncherAlias = StealthLauncherAlias.DEFAULT,
+    val dismissedUpdateTag: String = ""
 )
 
 @Serializable
@@ -41,13 +59,41 @@ private data class RegistryPayload(
     val accounts: List<VaultProfile> = emptyList()
 )
 
+class AppUiPreferencesStore(private val context: Context) {
+    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val prefsFile: File
+        get() = File(context.filesDir, "zubro_ui_prefs.json")
+
+    @Synchronized
+    fun load(): AppUiPreferences {
+        if (!prefsFile.exists()) return AppUiPreferences()
+        return runCatching { json.decodeFromString<AppUiPreferences>(prefsFile.readText()) }
+            .getOrDefault(AppUiPreferences())
+    }
+
+    @Synchronized
+    fun save(prefs: AppUiPreferences) {
+        val tmp = File(context.filesDir, "zubro_ui_prefs.json.tmp")
+        tmp.writeText(json.encodeToString(prefs))
+        if (!tmp.renameTo(prefsFile)) {
+            prefsFile.writeText(tmp.readText())
+            tmp.delete()
+        }
+    }
+}
+
+sealed class UnlockOutcome {
+    data class Unlocked(
+        val profile: VaultProfile,
+        val rootKey: ByteArray,
+        val isDecoy: Boolean
+    ) : UnlockOutcome()
+}
+
 /**
  * Manages completely isolated local user accounts inside app-private storage.
  *
- * Uses a two-tier key hierarchy:
- * - Each vault owns a random 256-bit VaultRootKey (VRK) used to derive file/DB/TDLib subkeys.
- * - VRK is wrapped (AES-256-GCM) by a PBKDF2-derived password key and optionally by AndroidKeyStore biometrics.
- * - Changing master password only re-wraps VRK without re-encrypting Telegram backups.
+ * Uses a two-tier key hierarchy + optional EC Sealed Deposit keys + optional Duress/Decoy sandbox.
  */
 class VaultAccountRegistry(private val context: Context) {
 
@@ -60,17 +106,18 @@ class VaultAccountRegistry(private val context: Context) {
         get() = File(context.filesDir, "vaults_registry.json")
 
     @Synchronized
-    fun listAccounts(): List<VaultProfile> {
+    fun listAccounts(includeHiddenDecoys: Boolean = false): List<VaultProfile> {
         if (!registryFile.exists()) return emptyList()
         return runCatching {
             json.decodeFromString<RegistryPayload>(registryFile.readText()).accounts
+                .filter { includeHiddenDecoys || !it.isHiddenDecoy }
                 .sortedByDescending { it.lastOpenedAtMs }
         }.getOrDefault(emptyList())
     }
 
     @Synchronized
     fun getAccount(vaultId: String): VaultProfile? =
-        listAccounts().firstOrNull { it.vaultId == vaultId }
+        listAccounts(includeHiddenDecoys = true).firstOrNull { it.vaultId == vaultId }
 
     @Synchronized
     fun createAccount(
@@ -79,14 +126,15 @@ class VaultAccountRegistry(private val context: Context) {
         password: CharArray,
         passwordHint: String = "",
         defaultApiId: Int = 0,
-        defaultApiHash: String = ""
+        defaultApiHash: String = "",
+        isHiddenDecoy: Boolean = false
     ): Pair<VaultProfile, ByteArray> {
         val cleanUsername = username.trim().lowercase().replace(Regex("[^a-z0-9._-]"), "")
         require(cleanUsername.length >= 3) { "Username must be at least 3 characters (a-z, 0-9, ., _, -)" }
         require(password.size >= 8) { "Master password must be at least 8 characters" }
 
-        val existing = listAccounts()
-        require(existing.none { it.username == cleanUsername }) {
+        val existing = listAccounts(includeHiddenDecoys = true)
+        require(isHiddenDecoy || existing.none { !it.isHiddenDecoy && it.username == cleanUsername }) {
             "An account with username @$cleanUsername already exists on this device"
         }
 
@@ -105,6 +153,15 @@ class VaultAccountRegistry(private val context: Context) {
         }
         val keyCheckMac = VaultCrypto.computeKeyCheckMac(rootKey)
 
+        val metaKey = VaultCrypto.deriveSubKey(rootKey, "metadata_v1")
+        val (depPub, depPriv) = VaultCrypto.generateDepositKeyPair()
+        val wrappedDepPriv = VaultCrypto.encryptBytes(
+            key = metaKey,
+            plaintext = depPriv.toByteArray(Charsets.UTF_8),
+            aad = "ZUBRO_DEP_PRIV:$vaultId".toByteArray(Charsets.UTF_8)
+        )
+        metaKey.fill(0)
+
         val profile = VaultProfile(
             vaultId = vaultId,
             username = cleanUsername,
@@ -114,12 +171,38 @@ class VaultAccountRegistry(private val context: Context) {
             keyCheckMacB64 = VaultCrypto.androidBase64Encode(keyCheckMac),
             passwordHint = passwordHint.trim(),
             telegramApiId = defaultApiId,
-            telegramApiHash = defaultApiHash
+            telegramApiHash = defaultApiHash,
+            depositPublicKeyB64 = depPub,
+            wrappedDepositPrivateKeyB64 = VaultCrypto.androidBase64Encode(wrappedDepPriv),
+            isHiddenDecoy = isHiddenDecoy
         )
 
         File(context.filesDir, "vaults/$vaultId").mkdirs()
         saveAccounts(existing + profile)
         return profile to rootKey
+    }
+
+    /**
+     * Checks either the real master password or an optional Duress password.
+     * Typing the Duress password silently opens a linked hidden decoy vault without leaking any hint.
+     */
+    @Synchronized
+    fun unlockWithPasswordOrDuress(vaultId: String, password: CharArray): UnlockOutcome {
+        val primary = getAccount(vaultId) ?: throw IllegalStateException("Vault account not found")
+        if (primary.duressEnabled && primary.duressLinkedVaultId.isNotBlank() && primary.duressSaltB64.isNotBlank()) {
+            val duressSalt = VaultCrypto.androidBase64Decode(primary.duressSaltB64)
+            val candidateKey = VaultCrypto.deriveMasterKey(password, duressSalt)
+            val candidateMac = VaultCrypto.computeKeyCheckMac(candidateKey)
+            val expectedMac = VaultCrypto.androidBase64Decode(primary.duressCheckMacB64)
+            val matchedDuress = VaultCrypto.constantTimeEquals(candidateMac, expectedMac)
+            candidateKey.fill(0)
+            if (matchedDuress) {
+                val decoy = unlockWithPassword(primary.duressLinkedVaultId, password)
+                return UnlockOutcome.Unlocked(decoy.first, decoy.second, isDecoy = true)
+            }
+        }
+        val (profile, rootKey) = unlockWithPassword(vaultId, password)
+        return UnlockOutcome.Unlocked(profile, rootKey, isDecoy = false)
     }
 
     @Synchronized
@@ -146,9 +229,69 @@ class VaultAccountRegistry(private val context: Context) {
             throw SecurityException("Vault integrity verification failed")
         }
 
-        val updated = profile.copy(lastOpenedAtMs = System.currentTimeMillis())
+        val migrated = ensureDepositKeys(profile, rootKey).copy(lastOpenedAtMs = System.currentTimeMillis())
+        updateAccount(migrated)
+        return migrated to rootKey
+    }
+
+    @Synchronized
+    fun configureDuressVault(
+        realVaultId: String,
+        duressPassword: CharArray
+    ): VaultProfile {
+        require(duressPassword.size >= 8) { "Duress password must be at least 8 characters" }
+        val real = getAccount(realVaultId) ?: throw IllegalStateException("Account not found")
+
+        // Ensure decoy doesn't collide with real password
+        val isSameAsReal = runCatching {
+            val realCheck = unlockWithPassword(realVaultId, duressPassword)
+            realCheck.second.fill(0)
+            true
+        }.getOrDefault(false)
+        require(!isSameAsReal) { "Duress password must be different from your real master password" }
+
+        // Remove previous linked decoy if reconfiguring
+        if (real.duressLinkedVaultId.isNotBlank()) {
+            deleteAccount(real.duressLinkedVaultId)
+        }
+
+        val (decoyProfile, decoyKey) = createAccount(
+            username = "${real.username}_decoy_${System.currentTimeMillis() % 1000}",
+            displayName = real.displayName,
+            password = duressPassword,
+            isHiddenDecoy = true
+        )
+        decoyKey.fill(0)
+
+        val duressSalt = VaultCrypto.randomBytes(16)
+        val checkKey = VaultCrypto.deriveMasterKey(duressPassword, duressSalt)
+        val checkMac = VaultCrypto.computeKeyCheckMac(checkKey)
+        checkKey.fill(0)
+
+        val updatedReal = getAccount(realVaultId)!!.copy(
+            duressEnabled = true,
+            duressSaltB64 = VaultCrypto.androidBase64Encode(duressSalt),
+            duressCheckMacB64 = VaultCrypto.androidBase64Encode(checkMac),
+            duressLinkedVaultId = decoyProfile.vaultId
+        )
+        updateAccount(updatedReal)
+        return updatedReal
+    }
+
+    @Synchronized
+    fun disableDuressVault(realVaultId: String): VaultProfile {
+        val real = getAccount(realVaultId) ?: throw IllegalStateException("Account not found")
+        if (real.duressLinkedVaultId.isNotBlank()) {
+            deleteAccount(real.duressLinkedVaultId)
+        }
+        val updated = getAccount(realVaultId)!!.copy(
+            duressEnabled = false,
+            duressSaltB64 = "",
+            duressCheckMacB64 = "",
+            duressLinkedVaultId = ""
+        )
         updateAccount(updated)
-        return updated to rootKey
+        return updated
     }
 
     @Synchronized
@@ -218,14 +361,35 @@ class VaultAccountRegistry(private val context: Context) {
             rootKey.fill(0)
             throw SecurityException("Biometric key verification failed")
         }
-        val updated = profile.copy(lastOpenedAtMs = System.currentTimeMillis())
-        updateAccount(updated)
-        return updated to rootKey
+        val migrated = ensureDepositKeys(profile, rootKey).copy(lastOpenedAtMs = System.currentTimeMillis())
+        updateAccount(migrated)
+        return migrated to rootKey
+    }
+
+    private fun ensureDepositKeys(profile: VaultProfile, rootKey: ByteArray): VaultProfile {
+        if (profile.depositPublicKeyB64.isNotBlank() && profile.wrappedDepositPrivateKeyB64.isNotBlank()) {
+            return profile
+        }
+        val metaKey = VaultCrypto.deriveSubKey(rootKey, "metadata_v1")
+        return try {
+            val (depPub, depPriv) = VaultCrypto.generateDepositKeyPair()
+            val wrappedDepPriv = VaultCrypto.encryptBytes(
+                key = metaKey,
+                plaintext = depPriv.toByteArray(Charsets.UTF_8),
+                aad = "ZUBRO_DEP_PRIV:${profile.vaultId}".toByteArray(Charsets.UTF_8)
+            )
+            profile.copy(
+                depositPublicKeyB64 = depPub,
+                wrappedDepositPrivateKeyB64 = VaultCrypto.androidBase64Encode(wrappedDepPriv)
+            )
+        } finally {
+            metaKey.fill(0)
+        }
     }
 
     @Synchronized
     fun updateAccount(updated: VaultProfile) {
-        val current = listAccounts().toMutableList()
+        val current = listAccounts(includeHiddenDecoys = true).toMutableList()
         val idx = current.indexOfFirst { it.vaultId == updated.vaultId }
         if (idx >= 0) {
             current[idx] = updated
@@ -235,15 +399,15 @@ class VaultAccountRegistry(private val context: Context) {
 
     @Synchronized
     fun deleteAccount(vaultId: String) {
+        val target = getAccount(vaultId)
         BiometricKeyManager.deleteKey(vaultId)
         File(context.filesDir, "vaults/$vaultId").deleteRecursively()
-        val remaining = listAccounts().filterNot { it.vaultId == vaultId }
+        val remaining = listAccounts(includeHiddenDecoys = true).filterNot {
+            it.vaultId == vaultId || (target != null && it.vaultId == target.duressLinkedVaultId)
+        }
         saveAccounts(remaining)
     }
 
-    /**
-     * Imports a recovered account profile when restoring from a pinned Telegram Vault index on a new phone.
-     */
     @Synchronized
     fun importRecoveredAccount(
         username: String,
@@ -257,8 +421,8 @@ class VaultAccountRegistry(private val context: Context) {
     ): VaultProfile {
         val cleanUsername = username.trim().lowercase().replace(Regex("[^a-z0-9._-]"), "")
             .ifBlank { "restored_${System.currentTimeMillis() % 10000}" }
-        val existing = listAccounts()
-        val finalUsername = if (existing.none { it.username == cleanUsername }) cleanUsername
+        val existing = listAccounts(includeHiddenDecoys = true)
+        val finalUsername = if (existing.none { !it.isHiddenDecoy && it.username == cleanUsername }) cleanUsername
         else "${cleanUsername}_${System.currentTimeMillis() % 1000}"
 
         val vaultId = UUID.randomUUID().toString()
@@ -273,6 +437,15 @@ class VaultAccountRegistry(private val context: Context) {
         } finally {
             wrappingKey.fill(0)
         }
+        val metaKey = VaultCrypto.deriveSubKey(recoveredRootKey, "metadata_v1")
+        val (depPub, depPriv) = VaultCrypto.generateDepositKeyPair()
+        val wrappedDepPriv = VaultCrypto.encryptBytes(
+            key = metaKey,
+            plaintext = depPriv.toByteArray(Charsets.UTF_8),
+            aad = "ZUBRO_DEP_PRIV:$vaultId".toByteArray(Charsets.UTF_8)
+        )
+        metaKey.fill(0)
+
         val profile = VaultProfile(
             vaultId = vaultId,
             username = finalUsername,
@@ -283,7 +456,9 @@ class VaultAccountRegistry(private val context: Context) {
             telegramApiId = telegramApiId,
             telegramApiHash = telegramApiHash,
             vaultChatId = vaultChatId,
-            vaultChatTitle = vaultChatTitle
+            vaultChatTitle = vaultChatTitle,
+            depositPublicKeyB64 = depPub,
+            wrappedDepositPrivateKeyB64 = VaultCrypto.androidBase64Encode(wrappedDepPriv)
         )
         File(context.filesDir, "vaults/$vaultId").mkdirs()
         saveAccounts(existing + profile)

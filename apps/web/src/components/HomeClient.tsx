@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -11,80 +11,74 @@ import {
   Github,
   Lock,
   ShieldAlert,
+  Smartphone,
   Terminal,
 } from "lucide-react";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
 import { PhoneWalkthrough } from "@/components/PhoneWalkthrough";
-import { Lang, copy, useToggleStorageKey } from "@/lib/i18n";
+import { copy } from "@/lib/i18n";
 import { ReleaseInfo, formatFileSize } from "@/lib/release";
+import { useWebPreferences } from "@/lib/usePreferences";
 
 export function HomeClient({ release }: { release: ReleaseInfo }) {
-  const storageKey = useToggleStorageKey();
-  const [lang, setLang] = useState<Lang>("bn");
-  const [copiedSha, setCopiedSha] = useState(false);
-
-  useEffect(() => {
-    const saved = window.localStorage.getItem(storageKey);
-    if (saved === "bn" || saved === "en") setLang(saved);
-  }, [storageKey]);
-
-  const toggleLang = () => {
-    const next: Lang = lang === "bn" ? "en" : "bn";
-    setLang(next);
-    window.localStorage.setItem(storageKey, next);
-  };
+  const { lang, theme, toggleLang, toggleTheme } = useWebPreferences();
+  const [copiedSha, setCopiedSha] = useState<string | null>(null);
 
   const t = copy[lang];
 
-  const handleCopySha = async () => {
-    if (!release.sha256) return;
-    await navigator.clipboard.writeText(release.sha256);
-    setCopiedSha(true);
-    setTimeout(() => setCopiedSha(false), 1800);
+  const handleCopySha = async (sha: string | null, key: string) => {
+    if (!sha) return;
+    await navigator.clipboard.writeText(sha);
+    setCopiedSha(key);
+    setTimeout(() => setCopiedSha(null), 1800);
   };
 
+  const primaryApkHref = release.arm64Url
+    ? "/download/ZubroDrive-arm64-v8a.apk"
+    : "/download/ZubroDrive-Android.apk";
+
   return (
-    <div className="min-h-screen bg-obsidian text-bone">
-      <div className="hairline-grid pointer-events-none fixed inset-0 -z-10 opacity-70" />
-      <Navbar lang={lang} onToggleLang={toggleLang} />
+    <div className="min-h-screen bg-canvas text-ink">
+      <div className="hairline-grid pointer-events-none fixed inset-0 -z-10 opacity-75" />
+      <Navbar lang={lang} theme={theme} onToggleLang={toggleLang} onToggleTheme={toggleTheme} />
 
       <main className="mx-auto max-w-6xl px-5 pb-20">
         {/* HERO */}
         <section className="grid items-center gap-10 py-12 lg:grid-cols-12 lg:py-16">
           <div className="space-y-6 lg:col-span-7">
-            <div className="inline-flex items-center gap-2 rounded-full border border-hairline bg-slatecard px-3 py-1 font-mono text-[11px] tracking-wider text-emerald-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <div className="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1 font-mono text-[11px] font-medium tracking-wider text-ink">
+              <span className="h-1.5 w-1.5 rounded-full bg-ink" />
               {t.hero.eyebrow}
             </div>
 
-            <h1 className="font-display text-3xl font-bold leading-[1.15] tracking-tight text-bone sm:text-5xl">
+            <h1 className="font-display text-3xl font-bold leading-[1.15] tracking-tight text-ink sm:text-5xl">
               {t.hero.titlePre}{" "}
-              <span className="text-emerald-400">{t.hero.titleAccent}</span>
+              <span className="underline decoration-2 underline-offset-4">{t.hero.titleAccent}</span>
             </h1>
 
-            <p className="max-w-2xl text-base leading-relaxed text-ash sm:text-lg">
+            <p className="max-w-2xl text-base leading-relaxed text-muted sm:text-lg">
               {t.hero.lead}
             </p>
 
             {/* Primary Download & Guide Actions */}
             <div className="flex flex-wrap items-center gap-3">
               <a
-                href="/download/ZubroDrive-Android.apk"
-                className="inline-flex items-center gap-2.5 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-obsidian transition hover:bg-emerald-400"
+                href={primaryApkHref}
+                className="inline-flex items-center gap-2.5 rounded-xl bg-accent px-5 py-3 text-sm font-bold text-onaccent transition hover:opacity-90"
               >
                 <Download className="h-4 w-4" />
                 <span>{t.hero.downloadCta}</span>
-                <span className="rounded bg-obsidian/15 px-1.5 py-0.5 font-mono text-[11px]">
+                <span className="rounded border border-onaccent/25 px-1.5 py-0.5 font-mono text-[11px]">
                   {release.tag}
                 </span>
               </a>
 
               <Link
                 href="/guide"
-                className="inline-flex items-center gap-2 rounded-xl border border-hairline bg-slatecard px-4 py-3 text-sm font-semibold text-bone transition hover:border-ash/50"
+                className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface px-4 py-3 text-sm font-semibold text-ink transition hover:border-ink/40"
               >
-                <BookOpen className="h-4 w-4 text-ash" />
+                <BookOpen className="h-4 w-4 text-muted" />
                 {t.hero.guideCta}
               </Link>
 
@@ -92,7 +86,7 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
                 href="https://github.com/jubayer4455/zubro-drive"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 rounded-xl border border-hairline bg-transparent px-4 py-3 text-sm font-medium text-ash transition hover:border-ash/50 hover:text-bone"
+                className="inline-flex items-center gap-2 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-medium text-muted transition hover:border-ink/40 hover:text-ink"
               >
                 <Github className="h-4 w-4" />
                 {t.hero.githubCta}
@@ -100,11 +94,11 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
             </div>
 
             {/* Explicit No Web App Notice */}
-            <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div className="flex items-start gap-3 rounded-xl border border-line bg-surface p-3.5">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-ink" />
               <div className="space-y-0.5 text-xs">
-                <p className="font-semibold text-amber-200">{t.hero.noticeTitle}</p>
-                <p className="leading-relaxed text-ash">{t.hero.noticeBody}</p>
+                <p className="font-semibold text-ink">{t.hero.noticeTitle}</p>
+                <p className="leading-relaxed text-muted">{t.hero.noticeBody}</p>
               </div>
             </div>
           </div>
@@ -115,37 +109,36 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
         </section>
 
         {/* DATA PIPELINE */}
-        <section className="border-t border-hairline py-14">
+        <section className="border-t border-line py-14">
           <div className="mb-8 max-w-2xl space-y-2">
-            <p className="font-mono text-xs uppercase tracking-widest text-emerald-400">
+            <p className="font-mono text-xs font-semibold uppercase tracking-widest text-muted">
               {t.pipeline.eyebrow}
             </p>
-            <h2 className="font-display text-2xl font-bold text-bone sm:text-3xl">
+            <h2 className="font-display text-2xl font-bold text-ink sm:text-3xl">
               {t.pipeline.title}
             </h2>
           </div>
 
-          {/* Crisp technical flow schematic */}
-          <div className="mb-6 overflow-x-auto rounded-2xl border border-hairline bg-slatecard p-5">
+          <div className="mb-6 overflow-x-auto rounded-2xl border border-line bg-surface p-5">
             <div className="flex min-w-[680px] items-center justify-between gap-3 font-mono text-xs">
-              <div className="rounded-xl border border-hairline bg-slatewell px-4 py-3">
-                <p className="text-[10px] text-ash">SOURCE</p>
-                <p className="font-semibold text-bone">Phone Media / Doc</p>
+              <div className="rounded-xl border border-line bg-canvas px-4 py-3">
+                <p className="text-[10px] text-muted">SOURCE + OCR</p>
+                <p className="font-semibold text-ink">Media / PDF / Notes</p>
               </div>
-              <ArrowRight className="h-4 w-4 text-ash" />
-              <div className="rounded-xl border border-hairline bg-slatewell px-4 py-3">
-                <p className="text-[10px] text-ash">KEY WRAP</p>
-                <p className="font-semibold text-emerald-400">PBKDF2 210k → VRK</p>
+              <ArrowRight className="h-4 w-4 text-muted" />
+              <div className="rounded-xl border border-line bg-canvas px-4 py-3">
+                <p className="text-[10px] text-muted">KEY HIERARCHY</p>
+                <p className="font-semibold text-ink">PBKDF2 210k · ECIES</p>
               </div>
-              <ArrowRight className="h-4 w-4 text-ash" />
-              <div className="rounded-xl border border-hairline bg-slatewell px-4 py-3">
-                <p className="text-[10px] text-ash">CHUNKING</p>
-                <p className="font-semibold text-emerald-400">AES-256-GCM (.zdv)</p>
+              <ArrowRight className="h-4 w-4 text-muted" />
+              <div className="rounded-xl border border-line bg-canvas px-4 py-3">
+                <p className="text-[10px] text-muted">PERSISTENT FGS</p>
+                <p className="font-semibold text-ink">32 MB AES-GCM (.zdv)</p>
               </div>
-              <ArrowRight className="h-4 w-4 text-ash" />
-              <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3">
-                <p className="text-[10px] text-emerald-300">STORAGE</p>
-                <p className="font-semibold text-bone">Your Private TG Channel</p>
+              <ArrowRight className="h-4 w-4 text-muted" />
+              <div className="rounded-xl bg-accent px-4 py-3 text-onaccent">
+                <p className="text-[10px] opacity-75">STORAGE</p>
+                <p className="font-semibold">Your Private TG Channel</p>
               </div>
             </div>
           </div>
@@ -154,23 +147,23 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
             {t.pipeline.steps.map((s) => (
               <div
                 key={s.step}
-                className="rounded-2xl border border-hairline bg-slatecard p-5 space-y-2"
+                className="rounded-2xl border border-line bg-surface p-5 space-y-2"
               >
-                <span className="font-mono text-xs font-semibold text-emerald-400">{s.step}</span>
-                <h3 className="font-display text-base font-bold text-bone">{s.name}</h3>
-                <p className="text-sm leading-relaxed text-ash">{s.desc}</p>
+                <span className="font-mono text-xs font-bold text-ink">{s.step}</span>
+                <h3 className="font-display text-base font-bold text-ink">{s.name}</h3>
+                <p className="text-sm leading-relaxed text-muted">{s.desc}</p>
               </div>
             ))}
           </div>
         </section>
 
         {/* FULL FEATURES */}
-        <section id="features" className="border-t border-hairline py-14">
+        <section id="features" className="border-t border-line py-14">
           <div className="mb-8 max-w-2xl space-y-2">
-            <p className="font-mono text-xs uppercase tracking-widest text-emerald-400">
+            <p className="font-mono text-xs font-semibold uppercase tracking-widest text-muted">
               {t.features.eyebrow}
             </p>
-            <h2 className="font-display text-2xl font-bold text-bone sm:text-3xl">
+            <h2 className="font-display text-2xl font-bold text-ink sm:text-3xl">
               {t.features.title}
             </h2>
           </div>
@@ -179,14 +172,14 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
             {t.features.items.map((item) => (
               <article
                 key={item.tag}
-                className="flex flex-col justify-between rounded-2xl border border-hairline bg-slatecard p-6"
+                className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-6"
               >
                 <div className="space-y-3">
-                  <span className="inline-block rounded border border-hairline bg-slatewell px-2 py-0.5 font-mono text-[10px] tracking-wider text-emerald-400">
+                  <span className="inline-block rounded border border-line bg-canvas px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-ink">
                     {item.tag}
                   </span>
-                  <h3 className="font-display text-lg font-bold text-bone">{item.title}</h3>
-                  <p className="text-sm leading-relaxed text-ash">{item.desc}</p>
+                  <h3 className="font-display text-lg font-bold text-ink">{item.title}</h3>
+                  <p className="text-sm leading-relaxed text-muted">{item.desc}</p>
                 </div>
               </article>
             ))}
@@ -194,34 +187,34 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
         </section>
 
         {/* COMPARISON TABLE */}
-        <section className="border-t border-hairline py-14">
+        <section className="border-t border-line py-14">
           <div className="mb-8 max-w-2xl space-y-2">
-            <p className="font-mono text-xs uppercase tracking-widest text-emerald-400">
+            <p className="font-mono text-xs font-semibold uppercase tracking-widest text-muted">
               {t.comparison.eyebrow}
             </p>
-            <h2 className="font-display text-2xl font-bold text-bone sm:text-3xl">
+            <h2 className="font-display text-2xl font-bold text-ink sm:text-3xl">
               {t.comparison.title}
             </h2>
           </div>
 
-          <div className="overflow-x-auto rounded-2xl border border-hairline bg-slatecard">
+          <div className="overflow-x-auto rounded-2xl border border-line bg-surface">
             <table className="w-full min-w-[680px] border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-hairline bg-slatewell font-mono text-xs text-ash">
+                <tr className="border-b border-line bg-well font-mono text-xs text-muted">
                   {t.comparison.headers.map((h, i) => (
-                    <th key={h} className={`px-5 py-3.5 ${i === 1 ? "text-emerald-400" : ""}`}>
+                    <th key={h} className={`px-5 py-3.5 ${i === 1 ? "font-bold text-ink" : ""}`}>
                       {h}
                     </th>
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-hairline">
+              <tbody className="divide-y divide-line">
                 {t.comparison.rows.map((row) => (
                   <tr key={row[0]}>
-                    <td className="px-5 py-3.5 font-medium text-bone">{row[0]}</td>
-                    <td className="px-5 py-3.5 text-emerald-300 font-medium">{row[1]}</td>
-                    <td className="px-5 py-3.5 text-ash">{row[2]}</td>
-                    <td className="px-5 py-3.5 text-ash">{row[3]}</td>
+                    <td className="px-5 py-3.5 font-medium text-ink">{row[0]}</td>
+                    <td className="px-5 py-3.5 font-semibold text-ink">{row[1]}</td>
+                    <td className="px-5 py-3.5 text-muted">{row[2]}</td>
+                    <td className="px-5 py-3.5 text-muted">{row[3]}</td>
                   </tr>
                 ))}
               </tbody>
@@ -229,33 +222,56 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
           </div>
         </section>
 
-        {/* DOWNLOAD PORTAL */}
-        <section id="download" className="border-t border-hairline py-14">
-          <div className="rounded-2xl border border-hairline bg-slatecard p-6 sm:p-8">
+        {/* DOWNLOAD PORTAL (Multi-ABI) */}
+        <section id="download" className="border-t border-line py-14">
+          <div className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
             <div className="grid gap-8 lg:grid-cols-12 lg:items-center">
               <div className="space-y-4 lg:col-span-7">
-                <p className="font-mono text-xs uppercase tracking-widest text-emerald-400">
+                <p className="font-mono text-xs font-semibold uppercase tracking-widest text-muted">
                   {t.download.eyebrow}
                 </p>
-                <h2 className="font-display text-2xl font-bold text-bone sm:text-3xl">
+                <h2 className="font-display text-2xl font-bold text-ink sm:text-3xl">
                   {t.download.title}
                 </h2>
-                <p className="text-sm leading-relaxed text-ash">{t.download.subtitle}</p>
-                <p className="font-mono text-xs text-ash">{t.download.requirements}</p>
+                <p className="text-sm leading-relaxed text-muted">{t.download.subtitle}</p>
+                <p className="font-mono text-xs text-muted">{t.download.requirements}</p>
 
                 <div className="flex flex-wrap items-center gap-3 pt-1">
+                  {release.arm64Url && (
+                    <a
+                      href="/download/ZubroDrive-arm64-v8a.apk"
+                      className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-3 text-sm font-bold text-onaccent transition hover:opacity-90"
+                    >
+                      <Smartphone className="h-4 w-4" />
+                      <span>
+                        arm64-v8a ({formatFileSize(release.arm64SizeBytes)})
+                      </span>
+                    </a>
+                  )}
                   <a
                     href="/download/ZubroDrive-Android.apk"
-                    className="inline-flex items-center gap-2.5 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-obsidian transition hover:bg-emerald-400"
+                    className={`inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition ${
+                      release.arm64Url
+                        ? "border border-line bg-canvas text-ink hover:border-ink/40"
+                        : "bg-accent text-onaccent font-bold hover:opacity-90"
+                    }`}
                   >
                     <Download className="h-4 w-4" />
-                    {t.download.apkButton}
+                    {t.download.apkButton} ({formatFileSize(release.sizeBytes)})
                   </a>
+                  {release.armv7Url && (
+                    <a
+                      href="/download/ZubroDrive-armeabi-v7a.apk"
+                      className="inline-flex items-center gap-2 rounded-xl border border-line bg-canvas px-4 py-3 text-xs font-mono font-medium text-muted transition hover:border-ink/40 hover:text-ink"
+                    >
+                      armeabi-v7a ({formatFileSize(release.armv7SizeBytes)})
+                    </a>
+                  )}
                   <a
                     href={release.releasePageUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 rounded-xl border border-hairline bg-slatewell px-4 py-3 text-sm font-medium text-bone transition hover:border-ash/50"
+                    className="inline-flex items-center gap-2 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-medium text-ink transition hover:border-ink/40"
                   >
                     <Github className="h-4 w-4" />
                     GitHub Releases
@@ -263,51 +279,45 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
                 </div>
 
                 {!release.available && (
-                  <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-200">
+                  <p className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-muted">
                     {t.download.pendingNote}
                   </p>
                 )}
               </div>
 
-              <div className="space-y-3 rounded-xl border border-hairline bg-slatewell p-4 lg:col-span-5">
-                <div className="flex items-center justify-between border-b border-hairline pb-2.5 font-mono text-xs">
-                  <span className="text-ash">RELEASE TAG</span>
-                  <span className="text-emerald-400">{release.tag}</span>
+              <div className="space-y-3 rounded-xl border border-line bg-canvas p-4 lg:col-span-5">
+                <div className="flex items-center justify-between border-b border-line pb-2.5 font-mono text-xs">
+                  <span className="text-muted">RELEASE TAG</span>
+                  <span className="font-bold text-ink">{release.tag}</span>
                 </div>
-                <div className="flex items-center justify-between border-b border-hairline pb-2.5 font-mono text-xs">
-                  <span className="text-ash">PACKAGE</span>
-                  <span className="text-bone">com.zubro.drive</span>
+                <div className="flex items-center justify-between border-b border-line pb-2.5 font-mono text-xs">
+                  <span className="text-muted">PACKAGE</span>
+                  <span className="text-ink">com.zubro.drive</span>
                 </div>
-                <div className="flex items-center justify-between border-b border-hairline pb-2.5 font-mono text-xs">
-                  <span className="text-ash">BINARY SIZE</span>
-                  <span className="text-bone">{formatFileSize(release.sizeBytes)}</span>
-                </div>
-                <div className="space-y-1.5 pt-1">
-                  <p className="font-mono text-[11px] uppercase tracking-wider text-emerald-400">
-                    {lang === "bn" ? "সাম্প্রতিক রিলিজ হাইলাইটস" : "Included in Latest Build"}
-                  </p>
-                  <ul className="space-y-1 text-xs text-ash">
-                    <li>• {lang === "bn" ? "বিল্ট-ইন এনক্রিপ্টেড PDF ভিউয়ার ও ছবি নেক্সট/প্রিভ সুইচ" : "Built-in encrypted PDF reader + photo prev/next navigation"}</li>
-                    <li>• {lang === "bn" ? "মাল্টি-সিলেক্ট ব্যাচ মুভ/ট্র্যাশ ও রিকার্সিভ ফোল্ডার ডিলিট" : "Long-press multi-select batch actions & recursive trash"}</li>
-                    <li>• {lang === "bn" ? "মাল্টি-কীরিং .zdidx অফলাইন এক্সপোর্ট/ইমপোর্ট ও Telegram রিস্টোর" : "Multi-keyring offline .zdidx export/import & TG restore"}</li>
-                  </ul>
+                <div className="flex items-center justify-between border-b border-line pb-2.5 font-mono text-xs">
+                  <span className="text-muted">ARM64 / UNIVERSAL</span>
+                  <span className="text-ink">
+                    {release.arm64SizeBytes
+                      ? `${formatFileSize(release.arm64SizeBytes)} / ${formatFileSize(release.sizeBytes)}`
+                      : formatFileSize(release.sizeBytes)}
+                  </span>
                 </div>
 
                 <div className="space-y-1.5 pt-1">
                   <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1.5 font-mono text-[11px] text-ash">
-                      <Terminal className="h-3.5 w-3.5 text-emerald-400" />
-                      {t.download.checksumLabel}
+                    <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted">
+                      <Terminal className="h-3.5 w-3.5 text-ink" />
+                      {t.download.checksumLabel} (Universal)
                     </span>
                     {release.sha256 && (
                       <button
                         type="button"
-                        onClick={handleCopySha}
-                        className="inline-flex items-center gap-1 rounded border border-hairline px-2 py-0.5 font-mono text-[10px] text-bone hover:border-ash/50"
+                        onClick={() => handleCopySha(release.sha256, "univ")}
+                        className="inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 font-mono text-[10px] text-ink hover:border-ink/40"
                       >
-                        {copiedSha ? (
+                        {copiedSha === "univ" ? (
                           <>
-                            <Check className="h-3 w-3 text-emerald-400" />
+                            <Check className="h-3 w-3" />
                             {t.download.copiedBtn}
                           </>
                         ) : (
@@ -319,22 +329,40 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
                       </button>
                     )}
                   </div>
-                  <p className="break-all rounded border border-hairline bg-obsidian p-2 font-mono text-[11px] text-ash">
+                  <p className="break-all rounded border border-line bg-surface p-2 font-mono text-[11px] text-muted">
                     {release.sha256 ?? "Published automatically with ZubroDrive-Android.apk.sha256"}
                   </p>
                 </div>
+
+                {release.arm64Sha256 && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[11px] text-muted">arm64-v8a SHA-256</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopySha(release.arm64Sha256, "arm64")}
+                        className="inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 font-mono text-[10px] text-ink hover:border-ink/40"
+                      >
+                        {copiedSha === "arm64" ? t.download.copiedBtn : t.download.copyBtn}
+                      </button>
+                    </div>
+                    <p className="break-all rounded border border-line bg-surface p-2 font-mono text-[10px] text-muted">
+                      {release.arm64Sha256}
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
           </div>
         </section>
 
         {/* FAQ */}
-        <section className="border-t border-hairline py-14">
+        <section className="border-t border-line py-14">
           <div className="mb-8 max-w-2xl space-y-2">
-            <p className="font-mono text-xs uppercase tracking-widest text-emerald-400">
+            <p className="font-mono text-xs font-semibold uppercase tracking-widest text-muted">
               {t.faq.eyebrow}
             </p>
-            <h2 className="font-display text-2xl font-bold text-bone sm:text-3xl">
+            <h2 className="font-display text-2xl font-bold text-ink sm:text-3xl">
               {t.faq.title}
             </h2>
           </div>
@@ -343,15 +371,15 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
             {t.faq.items.map((item) => (
               <details
                 key={item.q}
-                className="group rounded-xl border border-hairline bg-slatecard px-5 py-4"
+                className="group rounded-xl border border-line bg-surface px-5 py-4"
               >
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-display text-base font-semibold text-bone">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-display text-base font-semibold text-ink">
                   <span>{item.q}</span>
-                  <span className="font-mono text-lg text-emerald-400 transition group-open:rotate-45">
+                  <span className="font-mono text-lg text-ink transition group-open:rotate-45">
                     +
                   </span>
                 </summary>
-                <p className="mt-3 border-t border-hairline pt-3 text-sm leading-relaxed text-ash">
+                <p className="mt-3 border-t border-line pt-3 text-sm leading-relaxed text-muted">
                   {item.a}
                 </p>
               </details>
@@ -359,9 +387,8 @@ export function HomeClient({ release }: { release: ReleaseInfo }) {
           </div>
         </section>
 
-        {/* Footer note */}
-        <div className="flex items-center gap-2.5 rounded-xl border border-hairline bg-slatecard px-4 py-3 text-xs text-ash">
-          <Lock className="h-4 w-4 shrink-0 text-emerald-400" />
+        <div className="flex items-center gap-2.5 rounded-xl border border-line bg-surface px-4 py-3 text-xs text-muted">
+          <Lock className="h-4 w-4 shrink-0 text-ink" />
           <span>
             {lang === "bn"
               ? "ZubroDrive কোনো কেন্দ্রীয় সার্ভার ব্যবহার করে না। আপনার টেলিগ্রাম চ্যানেল ও ফোনের লোকাল ভল্টের মধ্যকার সম্পূর্ণ যোগাযোগ সরাসরি TDLib-এর মাধ্যমে হয়।"

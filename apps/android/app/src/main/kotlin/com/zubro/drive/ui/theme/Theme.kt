@@ -2,36 +2,70 @@ package com.zubro.drive.ui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import com.zubro.drive.data.db.AppThemeMode
 
-private val ZubroVaultColorScheme = darkColorScheme(
-    primary = VaultEmerald,
-    onPrimary = VaultCanvas,
-    primaryContainer = VaultEmeraldContainer,
-    onPrimaryContainer = VaultTextPrimary,
-    secondary = VaultAmber,
-    onSecondary = VaultCanvas,
-    secondaryContainer = VaultAmberContainer,
-    onSecondaryContainer = VaultTextPrimary,
-    tertiary = VaultBlue,
-    background = VaultCanvas,
-    onBackground = VaultTextPrimary,
-    surface = VaultSurface,
-    onSurface = VaultTextPrimary,
-    surfaceVariant = VaultSurfaceElevated,
-    onSurfaceVariant = VaultTextMuted,
-    outline = VaultBorder,
-    outlineVariant = VaultBorder,
-    error = VaultDanger,
-    onError = VaultTextPrimary,
-    errorContainer = VaultDangerContainer
+private fun buildLightColorScheme(tokens: ZubroColorTokens) = lightColorScheme(
+    primary = tokens.accent,
+    onPrimary = tokens.onAccent,
+    primaryContainer = tokens.accentContainer,
+    onPrimaryContainer = tokens.textPrimary,
+    secondary = tokens.textMuted,
+    onSecondary = tokens.canvas,
+    secondaryContainer = tokens.surface,
+    onSecondaryContainer = tokens.textPrimary,
+    tertiary = tokens.blue,
+    background = tokens.canvas,
+    onBackground = tokens.textPrimary,
+    surface = tokens.surfaceElevated,
+    onSurface = tokens.textPrimary,
+    surfaceVariant = tokens.surface,
+    onSurfaceVariant = tokens.textMuted,
+    outline = tokens.border,
+    outlineVariant = tokens.border,
+    error = tokens.danger,
+    onError = tokens.canvas,
+    errorContainer = tokens.dangerContainer
+)
+
+private fun buildDarkColorScheme(tokens: ZubroColorTokens) = darkColorScheme(
+    primary = tokens.accent,
+    onPrimary = tokens.onAccent,
+    primaryContainer = tokens.accentContainer,
+    onPrimaryContainer = tokens.textPrimary,
+    secondary = tokens.textMuted,
+    onSecondary = tokens.canvas,
+    secondaryContainer = tokens.surfaceElevated,
+    onSecondaryContainer = tokens.textPrimary,
+    tertiary = tokens.blue,
+    background = tokens.canvas,
+    onBackground = tokens.textPrimary,
+    surface = tokens.surface,
+    onSurface = tokens.textPrimary,
+    surfaceVariant = tokens.surfaceElevated,
+    onSurfaceVariant = tokens.textMuted,
+    outline = tokens.border,
+    outlineVariant = tokens.border,
+    error = tokens.danger,
+    onError = tokens.canvas,
+    errorContainer = tokens.dangerContainer
 )
 
 @Composable
-fun ZubroDriveTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = ZubroVaultColorScheme,
-        typography = Typography,
-        content = content
-    )
+fun ZubroDriveTheme(
+    themeMode: AppThemeMode = AppThemeMode.LIGHT_WHITE,
+    content: @Composable () -> Unit
+) {
+    val tokens = if (themeMode == AppThemeMode.OLED_BLACK) OledBlackTokens else LightWhiteTokens
+    val colorScheme = if (tokens.isDark) buildDarkColorScheme(tokens) else buildLightColorScheme(tokens)
+
+    CompositionLocalProvider(LocalZubroColors provides tokens) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content
+        )
+    }
 }

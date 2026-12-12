@@ -32,7 +32,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.outlined.Sort
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -52,12 +54,16 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material.icons.outlined.PlayCircleOutline
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -94,6 +100,7 @@ import androidx.compose.ui.unit.dp
 import com.zubro.drive.DriveFilter
 import com.zubro.drive.DriveUiState
 import com.zubro.drive.SortOption
+import com.zubro.drive.data.db.EncryptedNote
 import com.zubro.drive.data.db.MediaCategory
 import com.zubro.drive.data.db.VaultFile
 import com.zubro.drive.data.db.VaultFolder
@@ -105,7 +112,7 @@ import com.zubro.drive.ui.theme.VaultBorder
 import com.zubro.drive.ui.theme.VaultCanvas
 import com.zubro.drive.ui.theme.VaultDanger
 import com.zubro.drive.ui.theme.VaultEmerald
-import com.zubro.drive.ui.theme.VaultEmeraldContainer
+import com.zubro.drive.ui.theme.VaultOnAccent
 import com.zubro.drive.ui.theme.VaultSurface
 import com.zubro.drive.ui.theme.VaultSurfaceElevated
 import com.zubro.drive.ui.theme.VaultTextDim
@@ -139,12 +146,17 @@ fun EncryptedFileThumbnail(
                 modifier = Modifier.fillMaxSize()
             )
             if (file.category == MediaCategory.VIDEO) {
-                Icon(
-                    imageVector = Icons.Outlined.PlayCircleOutline,
-                    contentDescription = "Video",
-                    tint = VaultTextPrimary,
-                    modifier = Modifier.size(32.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(99.dp),
+                    color = VaultEmerald.copy(alpha = 0.85f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayCircleOutline,
+                        contentDescription = "Video",
+                        tint = VaultOnAccent,
+                        modifier = Modifier.padding(4.dp).size(22.dp)
+                    )
+                }
             }
         } else {
             Icon(
@@ -185,9 +197,17 @@ fun DriveScreen(
     onRenameFile: (VaultFile, String) -> Unit,
     onMoveFile: (VaultFile, String?) -> Unit,
     onToggleStarFile: (VaultFile) -> Unit,
+    onToggleKeepOffline: (VaultFile) -> Unit,
+    onExportSharePack: (List<VaultFile>) -> Unit,
+    onImportSharePack: () -> Unit,
     onTrashFile: (VaultFile) -> Unit,
     onRestoreFile: (VaultFile) -> Unit,
     onDeleteFileForever: (VaultFile) -> Unit,
+    onSaveNote: (noteId: String?, title: String, content: String, isPinned: Boolean) -> Unit,
+    onTogglePinNote: (EncryptedNote) -> Unit,
+    onTrashNote: (EncryptedNote) -> Unit,
+    onRestoreNote: (EncryptedNote) -> Unit,
+    onDeleteNoteForever: (EncryptedNote) -> Unit,
     onEmptyTrash: () -> Unit,
     onToggleSelectFolder: (String) -> Unit,
     onToggleSelectFile: (String) -> Unit,
@@ -202,6 +222,8 @@ fun DriveScreen(
     onGoToTelegramSetup: () -> Unit
 ) {
     var showNewFolderDialog by remember { mutableStateOf(false) }
+    var editingNote by remember { mutableStateOf<EncryptedNote?>(null) }
+    var creatingNote by remember { mutableStateOf(false) }
     var renameTargetFile by remember { mutableStateOf<VaultFile?>(null) }
     var renameTargetFolder by remember { mutableStateOf<VaultFolder?>(null) }
     var moveTargetFile by remember { mutableStateOf<VaultFile?>(null) }
@@ -212,11 +234,10 @@ fun DriveScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(VaultCanvas)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Multi-select batch action bar OR Search bar
+            // Selection bar OR Search bar
             if (state.isSelectionMode) {
                 Surface(
-                    color = VaultEmeraldContainer,
-                    border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.4f)),
+                    color = VaultEmerald,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
@@ -225,34 +246,43 @@ fun DriveScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = onClearSelection) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Cancel selection", tint = VaultTextPrimary)
+                            Icon(Icons.Outlined.Close, contentDescription = "Cancel selection", tint = VaultOnAccent)
                         }
                         Text(
                             text = "${state.selectedCount} selected",
                             style = MaterialTheme.typography.titleMedium,
+                            color = VaultOnAccent,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = onSelectAll) {
-                            Icon(Icons.Outlined.SelectAll, contentDescription = "Select all", tint = VaultTextPrimary)
+                            Icon(Icons.Outlined.SelectAll, contentDescription = "Select all", tint = VaultOnAccent)
                         }
                         if (state.filter == DriveFilter.TRASH) {
                             IconButton(onClick = onBatchRestore) {
-                                Icon(Icons.Outlined.RestoreFromTrash, contentDescription = "Restore", tint = VaultEmerald)
+                                Icon(Icons.Outlined.RestoreFromTrash, contentDescription = "Restore", tint = VaultOnAccent)
                             }
                             IconButton(onClick = onBatchDeleteForever) {
-                                Icon(Icons.Outlined.DeleteForever, contentDescription = "Delete Forever", tint = VaultDanger)
+                                Icon(Icons.Outlined.DeleteForever, contentDescription = "Delete Forever", tint = VaultOnAccent)
                             }
                         } else {
                             if (state.selectedFileIds.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        val selectedFiles = state.visibleFiles.filter { it.id in state.selectedFileIds }
+                                        onExportSharePack(selectedFiles)
+                                    }
+                                ) {
+                                    Icon(Icons.Outlined.Share, contentDescription = "Share .zdpack", tint = VaultOnAccent)
+                                }
                                 IconButton(onClick = { showBatchMoveDialog = true }) {
-                                    Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = "Move", tint = VaultTextPrimary)
+                                    Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = "Move", tint = VaultOnAccent)
                                 }
                             }
                             IconButton(onClick = onBatchStar) {
-                                Icon(Icons.Outlined.Star, contentDescription = "Star", tint = VaultAmber)
+                                Icon(Icons.Outlined.Star, contentDescription = "Star", tint = VaultOnAccent)
                             }
                             IconButton(onClick = onBatchTrash) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Trash", tint = VaultDanger)
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Trash", tint = VaultOnAccent)
                             }
                         }
                     }
@@ -263,12 +293,12 @@ fun DriveScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedTextField(
                         value = state.searchQuery,
                         onValueChange = onSearchChange,
-                        placeholder = { Text("Search encrypted files...", maxLines = 1) },
+                        placeholder = { Text("Search files, notes & OCR text...", maxLines = 1) },
                         leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                         trailingIcon = {
                             if (state.searchQuery.isNotEmpty()) {
@@ -284,7 +314,7 @@ fun DriveScreen(
 
                     Box {
                         IconButton(onClick = { sortMenuOpen = true }) {
-                            Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort", tint = VaultTextPrimary)
+                            Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort / Actions", tint = VaultTextPrimary)
                         }
                         DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
                             DropdownMenuItem(
@@ -299,6 +329,11 @@ fun DriveScreen(
                                 text = { Text("Largest size") },
                                 onClick = { onSortChange(SortOption.SIZE_DESC); sortMenuOpen = false }
                             )
+                            DropdownMenuItem(
+                                text = { Text("Import Shared .zdpack") },
+                                leadingIcon = { Icon(Icons.Outlined.UploadFile, null) },
+                                onClick = { sortMenuOpen = false; onImportSharePack() }
+                            )
                         }
                     }
 
@@ -312,7 +347,7 @@ fun DriveScreen(
                 }
             }
 
-            // Filter chips
+            // Filter chips (Monochrome White & Black)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -322,6 +357,8 @@ fun DriveScreen(
             ) {
                 listOf(
                     DriveFilter.ALL to "All",
+                    DriveFilter.NOTES to "Notes",
+                    DriveFilter.OFFLINE to "Offline",
                     DriveFilter.STARRED to "Starred",
                     DriveFilter.IMAGES to "Images",
                     DriveFilter.VIDEOS to "Videos",
@@ -333,31 +370,41 @@ fun DriveScreen(
                     FilterChip(
                         selected = selected,
                         onClick = { onFilterChange(f) },
-                        label = { Text(label) },
+                        label = { Text(label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VaultEmeraldContainer,
-                            selectedLabelColor = VaultEmerald
+                            selectedContainerColor = VaultEmerald,
+                            selectedLabelColor = VaultOnAccent,
+                            containerColor = VaultSurface,
+                            labelColor = VaultTextMuted
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = VaultBorder,
+                            selectedBorderColor = VaultEmerald
                         )
                     )
                 }
             }
 
             // Empty Trash bar
-            if (state.filter == DriveFilter.TRASH && (state.visibleFiles.isNotEmpty() || state.visibleFolders.isNotEmpty())) {
+            if (state.filter == DriveFilter.TRASH &&
+                (state.visibleFiles.isNotEmpty() || state.visibleFolders.isNotEmpty() || state.visibleNotes.isNotEmpty())
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${state.visibleFiles.size} file(s), ${state.visibleFolders.size} folder(s) in Trash",
+                        text = "${state.visibleFiles.size} file(s), ${state.visibleFolders.size} folder(s), ${state.visibleNotes.size} note(s)",
                         style = MaterialTheme.typography.bodyMedium,
                         color = VaultTextMuted
                     )
                     TextButton(onClick = { showEmptyTrashConfirm = true }) {
                         Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = VaultDanger, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Empty Trash", color = VaultDanger)
+                        Text("Empty Trash", color = VaultDanger, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -373,28 +420,31 @@ fun DriveScreen(
                 ) {
                     Surface(
                         modifier = Modifier.clickable { onOpenFolder(null) },
-                        color = if (state.currentFolderId == null) VaultSurfaceElevated else VaultCanvas,
-                        shape = RoundedCornerShape(8.dp)
+                        color = if (state.currentFolderId == null) VaultSurface else VaultCanvas,
+                        shape = RoundedCornerShape(8.dp),
+                        border = if (state.currentFolderId == null) BorderStroke(1.dp, VaultBorder) else null
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Outlined.Home, contentDescription = "Root", modifier = Modifier.size(16.dp), tint = VaultEmerald)
-                            Text("Vault", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Outlined.Home, contentDescription = "Root", modifier = Modifier.size(16.dp), tint = VaultTextPrimary)
+                            Text("Vault", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = VaultTextPrimary)
                         }
                     }
                     state.folderPath.forEach { folder ->
                         Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = VaultTextDim, modifier = Modifier.size(16.dp))
                         Surface(
                             modifier = Modifier.clickable { onOpenFolder(folder.id) },
-                            color = if (folder.id == state.currentFolderId) VaultSurfaceElevated else VaultCanvas,
-                            shape = RoundedCornerShape(8.dp)
+                            color = if (folder.id == state.currentFolderId) VaultSurface else VaultCanvas,
+                            shape = RoundedCornerShape(8.dp),
+                            border = if (folder.id == state.currentFolderId) BorderStroke(1.dp, VaultBorder) else null
                         ) {
                             Text(
                                 text = folder.name,
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = VaultTextPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -402,15 +452,15 @@ fun DriveScreen(
                 }
             }
 
-            // Connect Telegram prompt banner if not bound yet
-            if (state.activeProfile?.vaultChatId == 0L) {
+            // Connect Telegram prompt banner
+            if (!state.isDecoyMode && state.activeProfile?.vaultChatId == 0L) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
-                    color = VaultSurfaceElevated,
+                    color = VaultSurface,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, VaultAmber.copy(alpha = 0.45f))
+                    border = BorderStroke(1.dp, VaultBorder)
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -418,23 +468,25 @@ fun DriveScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Telegram Vault Not Connected", style = MaterialTheme.typography.titleMedium, color = VaultAmber)
-                            Text("Connect your Telegram account to upload encrypted backups.", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
+                            Text("Connect Telegram Cloud", style = MaterialTheme.typography.titleMedium, color = VaultTextPrimary)
+                            Text("Bind a Private Channel to sync files beyond this device.", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
                         }
                         Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = onGoToTelegramSetup, shape = RoundedCornerShape(10.dp)) {
-                            Text("Connect")
+                        OutlinedButton(
+                            onClick = onGoToTelegramSetup,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, VaultEmerald)
+                        ) {
+                            Text("Connect", color = VaultTextPrimary, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
 
-            // Empty state
-            if (state.visibleFolders.isEmpty() && state.visibleFiles.isEmpty()) {
+            val allEmpty = state.visibleFolders.isEmpty() && state.visibleFiles.isEmpty() && state.visibleNotes.isEmpty()
+            if (allEmpty) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -442,21 +494,30 @@ fun DriveScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            imageVector = if (state.filter == DriveFilter.TRASH) Icons.Outlined.DeleteOutline else Icons.Outlined.Lock,
+                            imageVector = if (state.filter == DriveFilter.TRASH) Icons.Outlined.DeleteOutline
+                            else if (state.filter == DriveFilter.NOTES) Icons.AutoMirrored.Outlined.StickyNote2
+                            else if (state.filter == DriveFilter.OFFLINE) Icons.Outlined.OfflinePin
+                            else Icons.Outlined.Lock,
                             contentDescription = null,
                             tint = VaultTextDim,
                             modifier = Modifier.size(44.dp)
                         )
                         Text(
-                            text = if (state.filter == DriveFilter.TRASH) "Trash is empty" else "No files here yet",
+                            text = when (state.filter) {
+                                DriveFilter.TRASH -> "Trash is empty"
+                                DriveFilter.NOTES -> "No encrypted notes yet"
+                                DriveFilter.OFFLINE -> "No offline-pinned files"
+                                else -> "No items in this folder"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = VaultTextPrimary
                         )
                         Text(
-                            text = if (state.filter == DriveFilter.TRASH) {
-                                "Deleted items stay here until you wipe them permanently from Telegram."
-                            } else {
-                                "Tap Upload to encrypt & store original-quality photos, videos, or documents in Telegram. Long-press any item to multi-select."
+                            text = when (state.filter) {
+                                DriveFilter.NOTES -> "Tap New Note to save encrypted passwords, keys, or personal notes locally."
+                                DriveFilter.OFFLINE -> "Pin any document or photo via its menu or viewer to access it without internet."
+                                DriveFilter.TRASH -> "Deleted items stay here until wiped permanently."
+                                else -> "Tap Upload to encrypt files to Telegram or add notes & folders cleanly."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = VaultTextMuted
@@ -466,10 +527,24 @@ fun DriveScreen(
             } else if (state.isGridView) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(160.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 148.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (state.visibleNotes.isNotEmpty()) {
+                        items(state.visibleNotes, key = { "note_${it.id}" }) { note ->
+                            NoteCard(
+                                note = note,
+                                inTrash = state.filter == DriveFilter.TRASH,
+                                onClick = { if (!note.isTrashed) editingNote = note },
+                                onTogglePin = { onTogglePinNote(note) },
+                                onTrash = { onTrashNote(note) },
+                                onRestore = { onRestoreNote(note) },
+                                onDeleteForever = { onDeleteNoteForever(note) }
+                            )
+                        }
+                    }
+
                     if (state.visibleFolders.isNotEmpty()) {
                         items(state.visibleFolders, key = { "fld_${it.id}" }) { folder ->
                             val isSelected = folder.id in state.selectedFolderIds
@@ -492,8 +567,8 @@ fun DriveScreen(
                     }
 
                     if (state.visibleFiles.isNotEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Spacer(Modifier.height(2.dp))
+                        if (state.visibleFolders.isNotEmpty() || state.visibleNotes.isNotEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(2.dp)) }
                         }
                         items(state.visibleFiles, key = { "fil_${it.id}" }) { file ->
                             val isSelected = file.id in state.selectedFileIds
@@ -511,6 +586,8 @@ fun DriveScreen(
                                 onMove = { moveTargetFile = file },
                                 onInfo = { infoTargetFile = file },
                                 onToggleStar = { onToggleStarFile(file) },
+                                onToggleKeepOffline = { onToggleKeepOffline(file) },
+                                onExportSharePack = { onExportSharePack(listOf(file)) },
                                 onTrash = { onTrashFile(file) },
                                 onRestore = { onRestoreFile(file) },
                                 onDeleteForever = { onDeleteFileForever(file) }
@@ -520,9 +597,20 @@ fun DriveScreen(
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 148.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    items(state.visibleNotes, key = { "note_${it.id}" }) { note ->
+                        NoteCard(
+                            note = note,
+                            inTrash = state.filter == DriveFilter.TRASH,
+                            onClick = { if (!note.isTrashed) editingNote = note },
+                            onTogglePin = { onTogglePinNote(note) },
+                            onTrash = { onTrashNote(note) },
+                            onRestore = { onRestoreNote(note) },
+                            onDeleteForever = { onDeleteNoteForever(note) }
+                        )
+                    }
                     items(state.visibleFolders, key = { "fld_${it.id}" }) { folder ->
                         val isSelected = folder.id in state.selectedFolderIds
                         FolderGridCard(
@@ -557,6 +645,8 @@ fun DriveScreen(
                             onMove = { moveTargetFile = file },
                             onInfo = { infoTargetFile = file },
                             onToggleStar = { onToggleStarFile(file) },
+                            onToggleKeepOffline = { onToggleKeepOffline(file) },
+                            onExportSharePack = { onExportSharePack(listOf(file)) },
                             onTrash = { onTrashFile(file) },
                             onRestore = { onRestoreFile(file) },
                             onDeleteForever = { onDeleteFileForever(file) }
@@ -566,15 +656,20 @@ fun DriveScreen(
             }
         }
 
-        // Dual Action FABs
+        // Triple Action FAB Stack: New Note / New Folder / Upload
         if (state.filter != DriveFilter.TRASH && !state.isSelectionMode) {
             Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(16.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                SmallFloatingActionButton(
+                    onClick = { creatingNote = true },
+                    containerColor = VaultSurfaceElevated,
+                    contentColor = VaultTextPrimary
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.NoteAdd, contentDescription = "New encrypted note")
+                }
                 SmallFloatingActionButton(
                     onClick = { showNewFolderDialog = true },
                     containerColor = VaultSurfaceElevated,
@@ -585,12 +680,61 @@ fun DriveScreen(
                 FloatingActionButton(
                     onClick = onPickFilesToUpload,
                     containerColor = VaultEmerald,
-                    contentColor = VaultCanvas
+                    contentColor = VaultOnAccent
                 ) {
                     Icon(Icons.Outlined.CloudUpload, contentDescription = "Upload files")
                 }
             }
         }
+    }
+
+    // Encrypted Note Editor Dialog
+    if (creatingNote || editingNote != null) {
+        val current = editingNote
+        var title by remember(current?.id) { mutableStateOf(current?.title ?: "") }
+        var body by remember(current?.id) { mutableStateOf(current?.content ?: "") }
+        var pinned by remember(current?.id) { mutableStateOf(current?.isPinned ?: false) }
+        AlertDialog(
+            onDismissRequest = { creatingNote = false; editingNote = null },
+            containerColor = VaultSurfaceElevated,
+            title = { Text(if (current == null) "New Encrypted Note" else "Edit Encrypted Note") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = body,
+                        onValueChange = { body = it },
+                        label = { Text("Encrypted Body (stored AES-256 in SQLite & .zdidx)") },
+                        minLines = 5,
+                        maxLines = 9,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSaveNote(current?.id, title, body, pinned)
+                        creatingNote = false
+                        editingNote = null
+                    },
+                    enabled = title.isNotBlank() || body.isNotBlank()
+                ) {
+                    Text("Save Note", color = VaultTextPrimary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { creatingNote = false; editingNote = null }) {
+                    Text("Cancel", color = VaultTextMuted)
+                }
+            }
+        )
     }
 
     if (showNewFolderDialog) {
@@ -610,16 +754,11 @@ fun DriveScreen(
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        onCreateFolder(name)
-                        showNewFolderDialog = false
-                    },
+                    onClick = { onCreateFolder(name); showNewFolderDialog = false },
                     enabled = name.isNotBlank()
-                ) { Text("Create", color = VaultEmerald) }
+                ) { Text("Create", color = VaultTextPrimary, fontWeight = FontWeight.Bold) }
             },
-            dismissButton = {
-                TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
-            }
+            dismissButton = { TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") } }
         )
     }
 
@@ -629,12 +768,10 @@ fun DriveScreen(
             onDismissRequest = { renameTargetFile = null },
             containerColor = VaultSurfaceElevated,
             title = { Text("Rename File") },
-            text = {
-                OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            },
+            text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
             confirmButton = {
                 TextButton(onClick = { onRenameFile(file, newName); renameTargetFile = null }) {
-                    Text("Save", color = VaultEmerald)
+                    Text("Save", color = VaultTextPrimary, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = { TextButton(onClick = { renameTargetFile = null }) { Text("Cancel") } }
@@ -647,12 +784,10 @@ fun DriveScreen(
             onDismissRequest = { renameTargetFolder = null },
             containerColor = VaultSurfaceElevated,
             title = { Text("Rename Folder") },
-            text = {
-                OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            },
+            text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
             confirmButton = {
                 TextButton(onClick = { onRenameFolder(folder, newName); renameTargetFolder = null }) {
-                    Text("Save", color = VaultEmerald)
+                    Text("Save", color = VaultTextPrimary, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = { TextButton(onClick = { renameTargetFolder = null }) { Text("Cancel") } }
@@ -682,10 +817,10 @@ fun DriveScreen(
             onDismissRequest = { showEmptyTrashConfirm = false },
             containerColor = VaultSurfaceElevated,
             title = { Text("Empty Trash Permanently?") },
-            text = { Text("This deletes all trashed files from both your local index and your Telegram channel.", color = VaultTextMuted) },
+            text = { Text("This deletes all trashed files, notes, and offline copies from your vault and Telegram channel.", color = VaultTextMuted) },
             confirmButton = {
                 TextButton(onClick = { onEmptyTrash(); showEmptyTrashConfirm = false }) {
-                    Text("Delete All", color = VaultDanger)
+                    Text("Delete All", color = VaultDanger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = { TextButton(onClick = { showEmptyTrashConfirm = false }) { Text("Cancel") } }
@@ -702,17 +837,87 @@ fun DriveScreen(
                     Text("Name: ${file.name}", style = MaterialTheme.typography.bodyMedium)
                     Text("Size: ${formatBytes(file.sizeBytes)}", style = MaterialTheme.typography.bodyMedium)
                     Text("MIME: ${file.mimeType}", style = MaterialTheme.typography.bodyMedium)
-                    Text("Encryption: AES-256-GCM (${file.chunks.size} chunk(s))", style = MaterialTheme.typography.bodyMedium, color = VaultEmerald)
+                    Text("Encryption: AES-256-GCM (${file.chunks.size} chunk(s))", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Offline Vault: ${if (file.keepOffline) "Pinned locally (.zdv)" else "Cloud only"}", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
                     if (file.encryptionKeyId.isNotBlank()) {
                         Text("Keyring ID: ${file.encryptionKeyId}", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = VaultTextMuted)
                     }
+                    if (file.ocrText.isNotBlank()) {
+                        Text("OCR Indexed Preview:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text(file.ocrText.take(180), style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
+                    }
                     Text("SHA-256: ${file.sha256.take(24)}...", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = VaultTextMuted)
-                    Text("TG Channel ID: ${file.telegramChatId}", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = VaultTextMuted)
                     Text("Uploaded: ${formatDateShort(file.createdAtMs)}", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
                 }
             },
             confirmButton = { TextButton(onClick = { infoTargetFile = null }) { Text("Close") } }
         )
+    }
+}
+
+@Composable
+private fun NoteCard(
+    note: EncryptedNote,
+    inTrash: Boolean,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onTrash: () -> Unit,
+    onRestore: () -> Unit,
+    onDeleteForever: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        color = VaultSurfaceElevated,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, if (note.isPinned) VaultEmerald else VaultBorder)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.AutoMirrored.Outlined.StickyNote2, contentDescription = null, tint = VaultTextPrimary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(note.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (note.isPinned) {
+                    Icon(Icons.Outlined.PushPin, contentDescription = "Pinned", tint = VaultTextPrimary, modifier = Modifier.size(15.dp))
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = "Menu", modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (!inTrash) {
+                            DropdownMenuItem(
+                                text = { Text(if (note.isPinned) "Unpin" else "Pin") },
+                                onClick = { menuOpen = false; onTogglePin() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Move to Trash") },
+                                onClick = { menuOpen = false; onTrash() }
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("Restore") },
+                                onClick = { menuOpen = false; onRestore() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete Forever", color = VaultDanger) },
+                                onClick = { menuOpen = false; onDeleteForever() }
+                            )
+                        }
+                    }
+                }
+            }
+            if (note.content.isNotBlank()) {
+                Text(
+                    text = note.content,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = VaultTextMuted,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text("AES-256 Note · ${formatDateShort(note.updatedAtMs)}", style = MaterialTheme.typography.labelMedium, color = VaultTextDim)
+        }
     }
 }
 
@@ -733,19 +938,17 @@ private fun MoveDestinationDialog(
                     Surface(
                         modifier = Modifier.fillMaxWidth().clickable { onSelectFolder(null) },
                         color = VaultSurface,
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Root Vault", modifier = Modifier.padding(12.dp))
-                    }
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, VaultBorder)
+                    ) { Text("Root Vault", modifier = Modifier.padding(12.dp)) }
                 }
                 items(folders, key = { it.id }) { f ->
                     Surface(
                         modifier = Modifier.fillMaxWidth().clickable { onSelectFolder(f.id) },
                         color = VaultSurface,
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text(f.name, modifier = Modifier.padding(12.dp))
-                    }
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, VaultBorder)
+                    ) { Text(f.name, modifier = Modifier.padding(12.dp)) }
                 }
             }
         },
@@ -773,9 +976,9 @@ private fun FolderGridCard(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        color = if (isSelected) VaultEmeraldContainer.copy(alpha = 0.65f) else VaultSurfaceElevated,
+        color = VaultSurfaceElevated,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (isSelected) VaultEmerald else VaultBorder)
+        border = BorderStroke(if (isSelected) 2.dp else 1.dp, if (isSelected) VaultEmerald else VaultBorder)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -784,7 +987,7 @@ private fun FolderGridCard(
             Icon(
                 imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.Folder,
                 contentDescription = null,
-                tint = if (isSelected) VaultEmerald else VaultAmber,
+                tint = VaultTextPrimary,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(Modifier.width(8.dp))
@@ -821,6 +1024,8 @@ private fun FileGridCard(
     onMove: () -> Unit,
     onInfo: () -> Unit,
     onToggleStar: () -> Unit,
+    onToggleKeepOffline: () -> Unit,
+    onExportSharePack: () -> Unit,
     onTrash: () -> Unit,
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit
@@ -830,9 +1035,9 @@ private fun FileGridCard(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        color = if (isSelected) VaultEmeraldContainer.copy(alpha = 0.65f) else VaultSurfaceElevated,
+        color = VaultSurfaceElevated,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (isSelected) VaultEmerald else VaultBorder)
+        border = BorderStroke(if (isSelected) 2.dp else 1.dp, if (isSelected) VaultEmerald else VaultBorder)
     ) {
         Column {
             Box(
@@ -849,16 +1054,30 @@ private fun FileGridCard(
                         tint = VaultEmerald,
                         modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp)
                     )
+                } else if (file.keepOffline) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                        color = VaultEmerald,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.OfflinePin,
+                            contentDescription = "Offline pinned",
+                            tint = VaultOnAccent,
+                            modifier = Modifier.padding(3.dp).size(13.dp)
+                        )
+                    }
                 }
                 if (file.durationMs > 0L) {
                     Surface(
                         modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
-                        color = VaultCanvas.copy(alpha = 0.8f),
+                        color = VaultEmerald.copy(alpha = 0.85f),
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
                             text = formatDuration(file.durationMs),
                             style = MaterialTheme.typography.labelMedium,
+                            color = VaultOnAccent,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -876,7 +1095,10 @@ private fun FileGridCard(
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Outlined.MoreVert, contentDescription = "Options", modifier = Modifier.size(18.dp))
                     }
-                    FileContextMenu(menuOpen, { menuOpen = false }, file.isStarred, inTrash, onRename, onMove, onInfo, onToggleStar, onTrash, onRestore, onDeleteForever)
+                    FileContextMenu(
+                        menuOpen, { menuOpen = false }, file.isStarred, file.keepOffline, inTrash,
+                        onRename, onMove, onInfo, onToggleStar, onToggleKeepOffline, onExportSharePack, onTrash, onRestore, onDeleteForever
+                    )
                 }
             }
         }
@@ -896,6 +1118,8 @@ private fun FileListRow(
     onMove: () -> Unit,
     onInfo: () -> Unit,
     onToggleStar: () -> Unit,
+    onToggleKeepOffline: () -> Unit,
+    onExportSharePack: () -> Unit,
     onTrash: () -> Unit,
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit
@@ -905,9 +1129,9 @@ private fun FileListRow(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        color = if (isSelected) VaultEmeraldContainer.copy(alpha = 0.65f) else VaultSurfaceElevated,
+        color = VaultSurfaceElevated,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (isSelected) VaultEmerald else VaultBorder)
+        border = BorderStroke(if (isSelected) 2.dp else 1.dp, if (isSelected) VaultEmerald else VaultBorder)
     ) {
         Row(
             modifier = Modifier.padding(10.dp),
@@ -927,6 +1151,9 @@ private fun FileListRow(
                 Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                 Text("${formatBytes(file.sizeBytes)} · ${formatDateShort(file.createdAtMs)}", style = MaterialTheme.typography.labelMedium, color = VaultTextMuted)
             }
+            if (file.keepOffline) {
+                Icon(Icons.Outlined.OfflinePin, contentDescription = "Offline pinned", tint = VaultTextPrimary, modifier = Modifier.size(16.dp))
+            }
             if (file.isStarred) {
                 Icon(Icons.Outlined.Star, contentDescription = null, tint = VaultAmber, modifier = Modifier.size(16.dp))
             }
@@ -934,7 +1161,10 @@ private fun FileListRow(
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Outlined.MoreVert, contentDescription = "Options")
                 }
-                FileContextMenu(menuOpen, { menuOpen = false }, file.isStarred, inTrash, onRename, onMove, onInfo, onToggleStar, onTrash, onRestore, onDeleteForever)
+                FileContextMenu(
+                    menuOpen, { menuOpen = false }, file.isStarred, file.keepOffline, inTrash,
+                    onRename, onMove, onInfo, onToggleStar, onToggleKeepOffline, onExportSharePack, onTrash, onRestore, onDeleteForever
+                )
             }
         }
     }
@@ -973,18 +1203,27 @@ private fun FileContextMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     isStarred: Boolean,
+    keepOffline: Boolean,
     inTrash: Boolean,
     onRename: () -> Unit,
     onMove: () -> Unit,
     onInfo: () -> Unit,
     onToggleStar: () -> Unit,
+    onToggleKeepOffline: () -> Unit,
+    onExportSharePack: () -> Unit,
     onTrash: () -> Unit,
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         if (!inTrash) {
-            DropdownMenuItem(text = { Text("Details & Hash") }, leadingIcon = { Icon(Icons.Outlined.Info, null) }, onClick = { onDismiss(); onInfo() })
+            DropdownMenuItem(text = { Text("Details, OCR & Hash") }, leadingIcon = { Icon(Icons.Outlined.Info, null) }, onClick = { onDismiss(); onInfo() })
+            DropdownMenuItem(
+                text = { Text(if (keepOffline) "Remove Offline Pin" else "Keep Offline (Encrypted)") },
+                leadingIcon = { Icon(Icons.Outlined.OfflinePin, null) },
+                onClick = { onDismiss(); onToggleKeepOffline() }
+            )
+            DropdownMenuItem(text = { Text("Export Share Pack (.zdpack)") }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { onDismiss(); onExportSharePack() })
             DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { onDismiss(); onRename() })
             DropdownMenuItem(text = { Text("Move to Folder") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) }, onClick = { onDismiss(); onMove() })
             DropdownMenuItem(

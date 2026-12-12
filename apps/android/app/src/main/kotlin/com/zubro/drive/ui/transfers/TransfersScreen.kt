@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zubro.drive.data.db.TransferDirection
@@ -45,6 +46,7 @@ import com.zubro.drive.ui.theme.VaultBorder
 import com.zubro.drive.ui.theme.VaultCanvas
 import com.zubro.drive.ui.theme.VaultDanger
 import com.zubro.drive.ui.theme.VaultEmerald
+import com.zubro.drive.ui.theme.VaultSurface
 import com.zubro.drive.ui.theme.VaultSurfaceElevated
 import com.zubro.drive.ui.theme.VaultTextDim
 import com.zubro.drive.ui.theme.VaultTextMuted
@@ -53,6 +55,7 @@ import com.zubro.drive.ui.theme.VaultTextPrimary
 @Composable
 fun TransfersScreen(
     transfers: List<TransferItem>,
+    pendingLockedDepositsCount: Int = 0,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onCancel: (String) -> Unit,
@@ -65,13 +68,33 @@ fun TransfersScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text("Encrypted Transfer Queue", style = MaterialTheme.typography.titleLarge)
-                Text("Max 2 concurrent · FloodWait protected", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
+                Text("Transfer Queue", style = MaterialTheme.typography.titleLarge, color = VaultTextPrimary)
+                Text(
+                    "SQLite persistent · Foreground DataSync · FloodWait safe",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = VaultTextMuted
+                )
             }
             if (transfers.any { it.status == TransferStatus.COMPLETED || it.status == TransferStatus.CANCELLED }) {
                 TextButton(onClick = onClearFinished) {
-                    Text("Clear Done", color = VaultEmerald)
+                    Text("Clear Done", color = VaultTextPrimary, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        }
+
+        if (pendingLockedDepositsCount > 0) {
+            Surface(
+                color = VaultSurface,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, VaultBorder),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "$pendingLockedDepositsCount sealed background backup(s) staged while locked — syncing when Telegram connects.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = VaultTextMuted,
+                    modifier = Modifier.padding(12.dp)
+                )
             }
         }
 
@@ -79,8 +102,12 @@ fun TransfersScreen(
             Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Outlined.SwapVert, contentDescription = null, tint = VaultTextDim, modifier = Modifier.size(44.dp))
-                    Text("No active transfers", style = MaterialTheme.typography.titleMedium)
-                    Text("Uploads and decrypting downloads appear here with chunk-level progress.", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
+                    Text("No active transfers", style = MaterialTheme.typography.titleMedium, color = VaultTextPrimary)
+                    Text(
+                        "Uploads and decrypting downloads persist across restarts and run via Foreground Service.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VaultTextMuted
+                    )
                 }
             }
         } else {
@@ -110,9 +137,13 @@ private fun TransferCard(
         else -> VaultEmerald
     }
 
+    val speedSuffix = if (item.speedBytesPerSec > 0L && item.status == TransferStatus.RUNNING) {
+        " · ${formatBytes(item.speedBytesPerSec)}/s"
+    } else ""
+
     Surface(
         color = VaultSurfaceElevated,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, VaultBorder)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -123,9 +154,9 @@ private fun TransferCard(
                     tint = accent
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(item.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                    Text(item.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge, color = VaultTextPrimary)
                     Text(
-                        "${item.status.name} · Chunk ${item.currentChunk}/${item.totalChunks} · ${formatBytes(item.processedBytes)} / ${formatBytes(item.totalBytes)}",
+                        "${item.status.name} · Chunk ${item.currentChunk}/${item.totalChunks} · ${formatBytes(item.processedBytes)}/${formatBytes(item.totalBytes)}$speedSuffix",
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = FontFamily.Monospace,
                         color = accent
@@ -143,7 +174,7 @@ private fun TransferCard(
                     }
                     TransferStatus.PAUSED, TransferStatus.FAILED -> {
                         IconButton(onClick = { onResume(item.id) }) {
-                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Resume", tint = VaultEmerald)
+                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Resume", tint = VaultTextPrimary)
                         }
                         IconButton(onClick = { onCancel(item.id) }) {
                             Icon(Icons.Outlined.Close, contentDescription = "Cancel", tint = VaultTextMuted)

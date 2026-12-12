@@ -57,8 +57,8 @@ import com.zubro.drive.ui.common.SectionCard
 import com.zubro.drive.ui.common.StatusPill
 import com.zubro.drive.ui.theme.VaultAmber
 import com.zubro.drive.ui.theme.VaultBorder
-import com.zubro.drive.ui.theme.VaultCanvas
 import com.zubro.drive.ui.theme.VaultEmerald
+import com.zubro.drive.ui.theme.VaultOnAccent
 import com.zubro.drive.ui.theme.VaultSurface
 import com.zubro.drive.ui.theme.VaultTextMuted
 import com.zubro.drive.ui.theme.VaultTextPrimary
@@ -98,9 +98,9 @@ fun TelegramConnectPanel(
             StatusPill(text = "TELEGRAM STORAGE", icon = Icons.Outlined.CloudSync)
             if (hasApiKeys) {
                 TextButton(onClick = onResetApiCredentials) {
-                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(15.dp), tint = VaultTextMuted)
                     Spacer(Modifier.width(4.dp))
-                    Text("Change API Keys")
+                    Text("Change API Keys", color = VaultTextMuted)
                 }
             }
         }
@@ -120,7 +120,7 @@ fun TelegramConnectPanel(
             SectionCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Outlined.Key, contentDescription = null, tint = VaultEmerald)
+                        Icon(Icons.Outlined.Key, contentDescription = null, tint = VaultTextPrimary)
                         Text("Telegram API ID & Hash", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
@@ -130,7 +130,10 @@ fun TelegramConnectPanel(
                     )
 
                     TextButton(onClick = { showHowTo = !showHowTo }) {
-                        Text(if (showHowTo) "Hide 3-step guide" else "How to get free API ID in 1 minute")
+                        Text(
+                            text = if (showHowTo) "Hide 3-step guide" else "How to get free API ID in 1 minute",
+                            color = VaultTextPrimary
+                        )
                     }
 
                     if (showHowTo) {
@@ -149,11 +152,12 @@ fun TelegramConnectPanel(
                                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://my.telegram.org")))
                                         }
                                     },
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, VaultBorder)
                                 ) {
-                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = VaultTextPrimary)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Open my.telegram.org")
+                                    Text("Open my.telegram.org", color = VaultTextPrimary)
                                 }
                             }
                         }
@@ -164,6 +168,7 @@ fun TelegramConnectPanel(
                         onValueChange = { apiIdText = it.filter(Char::isDigit) },
                         label = { Text("App api_id (numbers)") },
                         singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
@@ -171,6 +176,7 @@ fun TelegramConnectPanel(
                         onValueChange = { apiHashText = it.trim() },
                         label = { Text("App api_hash (32-char hex)") },
                         singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Button(
@@ -178,7 +184,7 @@ fun TelegramConnectPanel(
                         enabled = (apiIdText.toIntOrNull() ?: 0) > 0 && apiHashText.length >= 16,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultCanvas)
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
                     ) {
                         Text("Save & Start Telegram Client", fontWeight = FontWeight.Bold)
                     }
@@ -201,7 +207,7 @@ fun TelegramConnectPanel(
                     SectionCard {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Outlined.PhoneAndroid, contentDescription = null, tint = VaultEmerald)
+                                Icon(Icons.Outlined.PhoneAndroid, contentDescription = null, tint = VaultTextPrimary)
                                 Text("Log In to Telegram", style = MaterialTheme.typography.titleMedium)
                             }
                             Text(
@@ -214,6 +220,7 @@ fun TelegramConnectPanel(
                                 onValueChange = { phone = it },
                                 label = { Text("Phone Number") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
@@ -221,7 +228,7 @@ fun TelegramConnectPanel(
                                 enabled = !isBusy && phone.length >= 8,
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultCanvas)
+                                colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
                             ) {
                                 Text(if (isBusy) "Sending code..." else "Send Login Code", fontWeight = FontWeight.Bold)
                             }
@@ -240,6 +247,7 @@ fun TelegramConnectPanel(
                                 onValueChange = { otp = it.filter(Char::isDigit) },
                                 label = { Text("5-digit OTP code") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
@@ -247,38 +255,39 @@ fun TelegramConnectPanel(
                                 enabled = !isBusy && otp.length >= 4,
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultCanvas)
+                                colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
                             ) {
-                                Text(if (isBusy) "Verifying..." else "Verify Code", fontWeight = FontWeight.Bold)
+                                Text("Verify OTP", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
 
                 is TgAuthState.WaitPassword -> {
-                    var tg2fa by remember { mutableStateOf("") }
+                    var pw by remember { mutableStateOf("") }
                     SectionCard {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Two-Step Verification Password", style = MaterialTheme.typography.titleMedium)
+                            Text("Telegram 2-Step Verification", style = MaterialTheme.typography.titleMedium)
                             if (authState.passwordHint.isNotBlank()) {
-                                Text("Hint: ${authState.passwordHint}", style = MaterialTheme.typography.bodyMedium, color = VaultAmber)
+                                Text("Hint: ${authState.passwordHint}", color = VaultAmber, style = MaterialTheme.typography.bodyMedium)
                             }
                             OutlinedTextField(
-                                value = tg2fa,
-                                onValueChange = { tg2fa = it },
-                                label = { Text("Telegram 2FA Password") },
+                                value = pw,
+                                onValueChange = { pw = it },
+                                label = { Text("2FA Cloud Password") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
                                 visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
-                                onClick = { onVerify2Fa(tg2fa) },
-                                enabled = !isBusy && tg2fa.isNotEmpty(),
+                                onClick = { onVerify2Fa(pw) },
+                                enabled = !isBusy && pw.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultCanvas)
+                                colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
                             ) {
-                                Text("Complete Login", fontWeight = FontWeight.Bold)
+                                Text("Verify 2FA Password", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -286,58 +295,64 @@ fun TelegramConnectPanel(
 
                 is TgAuthState.Ready -> {
                     SectionCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = VaultEmerald)
-                                Column {
-                                    Text(tgUser?.fullName ?: "Telegram Connected", style = MaterialTheme.typography.titleMedium)
-                                    val limitLabel = if (tgUser?.isPremium == true) "4 GB/file limit (Premium)" else "2 GB/file limit (Standard)"
-                                    Text(
-                                        "${if (tgUser?.username?.isNotBlank() == true) "@${tgUser.username} · " else ""}$limitLabel",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = VaultEmerald
-                                    )
-                                }
+                                Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = VaultTextPrimary)
+                                Text(
+                                    text = tgUser?.let { "Connected: ${it.fullName} (@${it.username})" } ?: "Telegram Authorized",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
                             }
-
-                            Text("Choose or Create Private Vault Storage", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Recommended: create a dedicated Private Channel so personal backups stay completely separate from your regular chats.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = VaultTextMuted
-                            )
-
+                            if (profile.vaultChatId != 0L) {
+                                Text(
+                                    text = "Active Storage Channel: ${profile.vaultChatTitle}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = VaultTextPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                Text(
+                                    text = "Create a private channel, bind Saved Messages, or choose an existing channel below.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = VaultTextMuted
+                                )
+                            }
                             Button(
                                 onClick = onCreatePrivateChannel,
                                 enabled = !isBusy,
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultCanvas)
+                                colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald, contentColor = VaultOnAccent)
                             ) {
                                 Icon(Icons.Outlined.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text("Create Private Vault Channel", fontWeight = FontWeight.Bold)
                             }
-
                             OutlinedButton(
                                 onClick = onBindSavedMessages,
                                 enabled = !isBusy,
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, VaultBorder)
                             ) {
-                                Icon(Icons.Outlined.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp), tint = VaultTextPrimary)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Or Use Saved Messages")
+                                Text("Or Use Telegram Saved Messages", color = VaultTextPrimary)
                             }
+                        }
+                    }
 
-                            if (candidateChannels.isNotEmpty()) {
-                                Text("Or pick an existing private channel:", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
+                    if (candidateChannels.isNotEmpty()) {
+                        SectionCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Or Bind Existing Channel", style = MaterialTheme.typography.titleMedium)
                                 candidateChannels.forEach { ch ->
                                     val selected = ch.chatId == profile.vaultChatId
                                     Surface(
-                                        modifier = Modifier.fillMaxWidth().clickable { onSelectChannel(ch) },
-                                        color = if (selected) VaultEmerald.copy(alpha = 0.14f) else VaultSurface,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onSelectChannel(ch) },
+                                        color = if (selected) VaultEmerald else VaultSurface,
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, if (selected) VaultEmerald else VaultBorder)
                                     ) {
@@ -346,52 +361,55 @@ fun TelegramConnectPanel(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(ch.title, style = MaterialTheme.typography.bodyLarge, color = VaultTextPrimary)
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = ch.title,
+                                                    color = if (selected) VaultOnAccent else VaultTextPrimary,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                Text(
+                                                    text = "Chat ID: ${ch.chatId}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = if (selected) VaultOnAccent.copy(alpha = 0.75f) else VaultTextMuted
+                                                )
+                                            }
                                             if (selected) {
-                                                Text("ACTIVE", style = MaterialTheme.typography.labelMedium, color = VaultEmerald)
+                                                Text("ACTIVE", color = VaultOnAccent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                             }
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
 
-                    // Restore existing encrypted backup on new phone
-                    if (candidateChannels.isNotEmpty()) {
-                        var restoreChatId by remember(candidateChannels) {
-                            mutableStateOf(
-                                candidateChannels.firstOrNull { it.title.contains("ZubroDrive", ignoreCase = true) }?.chatId
-                                    ?: candidateChannels.first().chatId
-                            )
-                        }
-                        var restorePw by remember { mutableStateOf("") }
-                        SectionCard {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(Icons.Outlined.Restore, contentDescription = null, tint = VaultAmber)
-                                    Text("Switching Phones? Restore Backup Index", style = MaterialTheme.typography.titleMedium)
-                                }
-                                Text(
-                                    "If you previously pinned an encrypted ZubroDrive Vault Index in a private channel, pick that channel and enter its original Master Password. Keyring automatically links old encrypted files.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = VaultTextMuted
-                                )
-                                OutlinedTextField(
-                                    value = restorePw,
-                                    onValueChange = { restorePw = it },
-                                    label = { Text("Original Vault Master Password") },
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                OutlinedButton(
-                                    onClick = { onRestoreFromChannel(restoreChatId, restorePw) },
-                                    enabled = !isBusy && restorePw.length >= 8 && restoreChatId != 0L,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text("Restore Catalog from Selected Channel")
+                                if (profile.vaultChatId != 0L) {
+                                    var recoverPassword by remember { mutableStateOf("") }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text("Restore Catalog From Channel (.zdidx)", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "If you previously pinned an encrypted catalog snapshot in this channel on another phone, enter your vault's Master Password to restore folders & files cleanly via keyring.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = VaultTextMuted
+                                    )
+                                    OutlinedTextField(
+                                        value = recoverPassword,
+                                        onValueChange = { recoverPassword = it },
+                                        label = { Text("Backup Vault Master Password") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedButton(
+                                        onClick = { onRestoreFromChannel(profile.vaultChatId, recoverPassword) },
+                                        enabled = !isBusy && recoverPassword.length >= 8,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, VaultBorder)
+                                    ) {
+                                        Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(18.dp), tint = VaultTextPrimary)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Restore Catalog from Selected Channel", color = VaultTextPrimary)
+                                    }
                                 }
                             }
                         }
@@ -401,10 +419,8 @@ fun TelegramConnectPanel(
                 is TgAuthState.Error -> {
                     SectionCard {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Telegram connection error: ${authState.message}", color = VaultAmber)
-                            OutlinedButton(onClick = onResetApiCredentials, shape = RoundedCornerShape(10.dp)) {
-                                Text("Reset API Credentials & Retry")
-                            }
+                            Text("Telegram Session Error", style = MaterialTheme.typography.titleMedium)
+                            Text(authState.message, style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
                         }
                     }
                 }
@@ -412,7 +428,10 @@ fun TelegramConnectPanel(
                 is TgAuthState.LoggingOut,
                 is TgAuthState.Closed -> {
                     SectionCard {
-                        Text("Telegram session closed.", color = VaultTextMuted)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Telegram Session Closed", style = MaterialTheme.typography.titleMedium)
+                            Text("Reset API keys or re-open your vault to reconnect.", style = MaterialTheme.typography.bodyMedium, color = VaultTextMuted)
+                        }
                     }
                 }
             }

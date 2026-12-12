@@ -22,9 +22,14 @@ android {
 
     buildConfigField("int", "DEFAULT_TG_API_ID", "$zubroTgApiId")
     buildConfigField("String", "DEFAULT_TG_API_HASH", "\"${zubroTgApiHash.replace("\"", "")}\"")
+  }
 
-    ndk {
-      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+  splits {
+    abi {
+      isEnable = true
+      reset()
+      include("arm64-v8a", "armeabi-v7a")
+      isUniversalApk = true
     }
   }
 
@@ -101,6 +106,7 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
   implementation(libs.coil.compose)
+  implementation(libs.mlkit.text.recognition)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.tdlib.core)

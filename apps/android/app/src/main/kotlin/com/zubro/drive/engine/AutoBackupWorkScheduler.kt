@@ -8,14 +8,17 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.zubro.drive.data.auth.VaultAccountRegistry
 import com.zubro.drive.security.VaultSessionManager
 import java.util.concurrent.TimeUnit
 
 /**
  * Periodic WorkManager backup worker.
  *
- * Security invariant: Vault keys are NEVER written plaintext to disk. If the user's vault is locked,
- * this worker skips cleanly without touching encrypted vault databases or Telegram sessions.
+ * Security invariant:
+ * - Unlocked vault: queues & uploads directly to Telegram.
+ * - Locked vault: if [autoBackupWhileLockedEnabled] is on, seals new media using ONLY the vault's
+ *   ECIES Public Key into zero-plaintext `sealed_deposits/`, never touching plaintext keys or TDLib.
  */
 class AutoBackupWorker(
     appContext: Context,
@@ -23,9 +26,21 @@ class AutoBackupWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val session = VaultSessionManager.activeSession.value ?: return Result.success()
-        if (session.profile.vaultChatId == 0L) return Result.success()
-        AutoBackupSignal.requestSync()
+        val session = VaultSessionManager.activeSession.value
+        if (session != null && session.profile.vaultChatId != 0L) {
+            AutoBackupSignal.requestSync()
+            return Result.success()
+        }
+
+        // Vault is locked: check accounts that opted into Public-Key Sealed Deposit staging
+        val registry = VaultAccountRegistry(applicationContext)
+        for (profile in registry.listAccounts()) {
+            if (!profile.isHiddenDecoy && profile.autoBackupWhileLockedEnabled) {
+                runCatching {
+                    LockedDepositManager.stageLockedDepositsForProfile(applicationContext, profile)
+                }
+            }
+        }
         return Result.success()
     }
 }

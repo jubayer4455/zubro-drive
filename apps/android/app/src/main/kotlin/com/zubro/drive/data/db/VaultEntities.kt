@@ -54,7 +54,10 @@ data class VaultFile(
     val mediaHeight: Int = 0,
     val durationMs: Long = 0L,
     val sourceBucket: String? = null,
-    val encryptionKeyId: String = ""
+    val encryptionKeyId: String = "",
+    val keepOffline: Boolean = false,
+    val ocrText: String = "",
+    val sealedKeyEnvelopeB64: String = ""
 ) {
     val category: MediaCategory
         get() = when {
@@ -76,8 +79,22 @@ data class VaultFile(
         }
 }
 
+@Serializable
+data class EncryptedNote(
+    val id: String,
+    val folderId: String? = null,
+    val title: String,
+    val content: String,
+    val isPinned: Boolean = false,
+    val isTrashed: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
 enum class TransferDirection { UPLOAD, DOWNLOAD }
 
+@Serializable
 enum class TransferStatus {
     QUEUED,
     ENCRYPTING,
@@ -89,6 +106,7 @@ enum class TransferStatus {
     CANCELLED
 }
 
+@Serializable
 data class TransferItem(
     val id: String,
     val direction: TransferDirection,
@@ -104,11 +122,27 @@ data class TransferItem(
     val targetFolderId: String? = null,
     val fileId: String? = null,
     val localUriString: String? = null,
+    val sourceBucket: String? = null,
+    val targetChatId: Long = 0L,
+    val sha256Hint: String = "",
+    val completedChunks: List<TelegramChunkRef> = emptyList(),
+    val speedBytesPerSec: Long = 0L,
     val createdAtMs: Long = System.currentTimeMillis()
 ) {
     val progress: Float
         get() = if (totalBytes <= 0L) 0f else (processedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
 }
+
+@Serializable
+data class LockedDepositRecord(
+    val depositId: String,
+    val sealedMetaB64: String,
+    val sealedKeyB64: String,
+    val sha256: String,
+    val chunkFiles: List<String>,
+    val chunkPlainSizes: List<Long>,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
 
 @Serializable
 data class BackupBucketConfig(
@@ -119,7 +153,7 @@ data class BackupBucketConfig(
 
 @Serializable
 data class VaultIndexSnapshot(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAtMs: Long = System.currentTimeMillis(),
     val vaultUsername: String,
     val vaultDisplayName: String,
@@ -127,13 +161,31 @@ data class VaultIndexSnapshot(
     val vaultChatTitle: String,
     val folders: List<VaultFolder>,
     val files: List<VaultFile>,
+    val notes: List<EncryptedNote> = emptyList(),
     val backupBuckets: List<BackupBucketConfig>,
-    val sourceFileKeyFingerprint: String = ""
+    val sourceFileKeyFingerprint: String = "",
+    val depositPrivateKeyB64: String = ""
 )
+
+@Serializable
+enum class AppThemeMode {
+    LIGHT_WHITE,
+    OLED_BLACK
+}
+
+@Serializable
+enum class StealthLauncherAlias(val aliasClass: String, val displayLabel: String) {
+    DEFAULT("com.zubro.drive.AliasDefault", "ZubroDrive (Default)"),
+    NOTES("com.zubro.drive.AliasNotes", "Quick Notes"),
+    CALCULATOR("com.zubro.drive.AliasCalc", "Unit Calc")
+}
 
 data class VaultStorageStats(
     val totalFiles: Int = 0,
     val totalFolders: Int = 0,
+    val totalNotes: Int = 0,
+    val offlinePinnedFiles: Int = 0,
+    val ocrIndexedFiles: Int = 0,
     val trashedFiles: Int = 0,
     val totalBytesStoredOnTelegram: Long = 0L,
     val imageCount: Int = 0,
@@ -144,5 +196,6 @@ data class VaultStorageStats(
     val documentBytes: Long = 0L,
     val audioBytes: Long = 0L,
     val trashedBytes: Long = 0L,
-    val localCacheBytes: Long = 0L
+    val localCacheBytes: Long = 0L,
+    val offlinePinnedBytes: Long = 0L
 )

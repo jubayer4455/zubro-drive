@@ -2,6 +2,7 @@ package com.zubro.drive.security
 
 import android.content.Context
 import com.zubro.drive.data.auth.VaultProfile
+import com.zubro.drive.data.db.VaultFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,7 +16,8 @@ import java.util.concurrent.ConcurrentHashMap
 class ActiveVaultSession(
     initialProfile: VaultProfile,
     val vaultRootDir: File,
-    masterKey: ByteArray
+    masterKey: ByteArray,
+    val isDecoyMode: Boolean = false
 ) {
     @Volatile
     var profile: VaultProfile = initialProfile
@@ -28,18 +30,41 @@ class ActiveVaultSession(
     val tdDbKey: ByteArray = VaultCrypto.deriveSubKey(_masterKey, "tdlib_db_v1")
 
     private val importedFileKeys = ConcurrentHashMap<String, ByteArray>()
+    private val unsealedDepositKeys = ConcurrentHashMap<String, ByteArray>()
+
+    @Volatile
+    var depositPrivateKeyB64: String = ""
+        private set
 
     val tdlibDir: File = File(vaultRootDir, "tdlib").apply { mkdirs() }
     val thumbsDir: File = File(vaultRootDir, "thumbs").apply { mkdirs() }
     val secureTmpDir: File = File(vaultRootDir, "secure_tmp").apply { mkdirs() }
+    val offlineDir: File = File(vaultRootDir, "offline_vault").apply { mkdirs() }
 
     init {
         reloadImportedKeys(initialProfile)
+        reloadDepositPrivateKey(initialProfile)
     }
 
     fun updateProfileInPlace(updated: VaultProfile) {
         profile = updated
         reloadImportedKeys(updated)
+        if (depositPrivateKeyB64.isBlank()) {
+            reloadDepositPrivateKey(updated)
+        }
+    }
+
+    private fun reloadDepositPrivateKey(p: VaultProfile) {
+        if (p.wrappedDepositPrivateKeyB64.isBlank()) return
+        runCatching {
+            val privBytes = VaultCrypto.decryptBytes(
+                key = metadataKey,
+                ivAndCiphertext = VaultCrypto.androidBase64Decode(p.wrappedDepositPrivateKeyB64),
+                aad = "ZUBRO_DEP_PRIV:${p.vaultId}".toByteArray(Charsets.UTF_8)
+            )
+            depositPrivateKeyB64 = privBytes.toString(Charsets.UTF_8)
+            privBytes.fill(0)
+        }
     }
 
     private fun reloadImportedKeys(p: VaultProfile) {
@@ -59,6 +84,24 @@ class ActiveVaultSession(
 
     fun masterKeyCopy(): ByteArray = _masterKey.copyOf()
 
+    fun resolveFileKey(file: VaultFile): ByteArray {
+        if (file.sealedKeyEnvelopeB64.isNotBlank() && depositPrivateKeyB64.isNotBlank()) {
+            unsealedDepositKeys[file.id]?.let { return it }
+            val unwrapped = runCatching {
+                VaultCrypto.unsealWithDepositPrivateKey(
+                    privateKeyPkcs8B64 = depositPrivateKeyB64,
+                    sealedBytes = VaultCrypto.androidBase64Decode(file.sealedKeyEnvelopeB64),
+                    aad = "ZUBRO_DEPOSIT_KEY:${file.id}".toByteArray(Charsets.UTF_8)
+                )
+            }.getOrNull()
+            if (unwrapped != null && unwrapped.size == 32) {
+                unsealedDepositKeys[file.id] = unwrapped
+                return unwrapped
+            }
+        }
+        return resolveFileKey(file.encryptionKeyId)
+    }
+
     fun resolveFileKey(encryptionKeyId: String): ByteArray {
         if (encryptionKeyId.isBlank() || encryptionKeyId == primaryFileKeyId) {
             return fileKey
@@ -66,13 +109,23 @@ class ActiveVaultSession(
         return importedFileKeys[encryptionKeyId] ?: fileKey
     }
 
+    fun offlineCacheFileFor(fileId: String, chunkIndex: Int): File =
+        File(offlineDir, "${fileId}_part_$chunkIndex.zdv")
+
+    fun clearOfflineFile(fileId: String) {
+        offlineDir.listFiles { f -> f.name.startsWith("${fileId}_part_") }?.forEach { it.delete() }
+    }
+
     fun wipe() {
         _masterKey.fill(0)
         metadataKey.fill(0)
         fileKey.fill(0)
         tdDbKey.fill(0)
+        depositPrivateKeyB64 = ""
         importedFileKeys.values.forEach { it.fill(0) }
         importedFileKeys.clear()
+        unsealedDepositKeys.values.forEach { it.fill(0) }
+        unsealedDepositKeys.clear()
         runCatching {
             secureTmpDir.listFiles()?.forEach { it.deleteRecursively() }
         }
@@ -88,10 +141,15 @@ object VaultSessionManager {
 
     private var backgroundEnteredAtMs: Long = 0L
 
-    fun openSession(context: Context, profile: VaultProfile, masterKey: ByteArray): ActiveVaultSession {
+    fun openSession(
+        context: Context,
+        profile: VaultProfile,
+        masterKey: ByteArray,
+        isDecoyMode: Boolean = false
+    ): ActiveVaultSession {
         lockCurrentSession()
         val vaultRoot = File(context.filesDir, "vaults/${profile.vaultId}").apply { mkdirs() }
-        val session = ActiveVaultSession(profile, vaultRoot, masterKey)
+        val session = ActiveVaultSession(profile, vaultRoot, masterKey, isDecoyMode)
         _flagSecure.value = profile.flagSecureEnabled
         _activeSession.value = session
         return session

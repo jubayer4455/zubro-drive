@@ -3,26 +3,48 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #f7f7f9;
+  --well: #efeff3;
+  --border: #e4e4e8;
+  --fg: #09090b;
+  --muted: #52525b;
+  --accent: #09090b;
+  --on-accent: #ffffff;
+  --grid-line: rgba(9, 9, 11, 0.045);
+}
+
+html[data-theme="dark"] {
   color-scheme: dark;
+  --bg: #000000;
+  --surface: #0b0b0d;
+  --well: #141418;
+  --border: #232329;
+  --fg: #fafafa;
+  --muted: #a1a1aa;
+  --accent: #ffffff;
+  --on-accent: #09090b;
+  --grid-line: rgba(255, 255, 255, 0.045);
 }
 
 html {
   scroll-behavior: smooth;
-  background-color: #08090c;
-  color: #efece6;
+  background-color: var(--bg);
+  color: var(--fg);
 }
 
 body {
-  background-color: #08090c;
-  color: #efece6;
+  background-color: var(--bg);
+  color: var(--fg);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
 .hairline-grid {
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
   background-size: 56px 56px;
 }
 
@@ -31,12 +53,9 @@ body {
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #08090c;
+  background: var(--bg);
 }
 ::-webkit-scrollbar-thumb {
-  background: #1e242e;
+  background: var(--border);
   border-radius: 999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #2f3846;
 }

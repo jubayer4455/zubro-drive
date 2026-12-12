@@ -31,7 +31,7 @@ const mono = JetBrains_Mono({
 });
 
 export const viewport: Viewport = {
-  themeColor: "#08090c",
+  themeColor: "#ffffff",
   width: "device-width",
   initialScale: 1,
 };
@@ -39,11 +39,11 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   metadataBase: new URL("https://zubrodrive.vercel.app"),
   title: {
-    default: "ZubroDrive — এনক্রিপ্টেড ব্যক্তিগত টেলিগ্রাম ক্লাউড ব্যাকআপ (Android APK)",
+    default: "ZubroDrive — এনক্রিপ্টেড ব্যক্তিগত টেলিগ্রাম ক্লাউড ভল্ট (Android APK)",
     template: "%s · ZubroDrive",
   },
   description:
-    "আপনার নিজের Telegram অ্যাকাউন্টকে সম্পূর্ণ এনক্রিপ্টেড ব্যক্তিগত Google Drive-এ পরিণত করুন। আলাদা ইউজার ভল্ট, AES-256-GCM এনক্রিপশন, অটো গ্যালারি ব্যাকআপ — কেবল Android APK-তে।",
+    "আপনার নিজের Telegram অ্যাকাউন্টকে সম্পূর্ণ এনক্রিপ্টেড ব্যক্তিগত ড্রাইভে পরিণত করুন। আলাদা ইউজার ভল্ট, AES-256-GCM এনক্রিপশন, অটো গ্যালারি ব্যাকআপ — কেবল Android APK-তে।",
   icons: {
     icon: "/icon.svg",
   },
@@ -62,8 +62,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="bn"
       className={`${hind.variable} ${jakarta.variable} ${display.variable} ${mono.variable}`}
+      suppressHydrationWarning
     >
-      <body className="font-sans antialiased selection:bg-emerald-500/20 selection:text-emerald-200">
+      <body className="font-sans antialiased selection:bg-accent selection:text-onaccent">
         {children}
       </body>
     </html>

@@ -101,7 +101,47 @@ class TransferEngine(
         }
     }
 
-    fun enqueueUpload(uri: Uri, targetFolderId: String?, sourceBucket: String? = null): String {
+    fun activeUploadUrisAndHashes(): Pair<Set<String>, Set<String>> {
+        val uris = HashSet<String>()
+        val hashes = HashSet<String>()
+        _transfers.value.forEach { item ->
+            if (item.direction == TransferDirection.UPLOAD && (
+                    item.status == TransferStatus.QUEUED ||
+                        item.status == TransferStatus.ENCRYPTING ||
+                        item.status == TransferStatus.RUNNING ||
+                        item.status == TransferStatus.FLOOD_WAIT ||
+                        item.status == TransferStatus.PAUSED
+                    )
+            ) {
+                item.localUriString?.takeIf { it.isNotBlank() }?.let { uris += it }
+                item.sha256Hint.takeIf { it.isNotBlank() }?.let { hashes += it }
+            }
+        }
+        return uris to hashes
+    }
+
+    fun enqueueUpload(
+        uri: Uri,
+        targetFolderId: String?,
+        sourceBucket: String? = null,
+        precomputedSha256: String? = null
+    ): String {
+        val uriString = uri.toString()
+        val alreadyQueued = _transfers.value.firstOrNull { item ->
+            item.direction == TransferDirection.UPLOAD &&
+                item.localUriString == uriString &&
+                item.status in setOf(
+                    TransferStatus.QUEUED,
+                    TransferStatus.ENCRYPTING,
+                    TransferStatus.RUNNING,
+                    TransferStatus.FLOOD_WAIT,
+                    TransferStatus.PAUSED
+                )
+        }
+        if (alreadyQueued != null) {
+            return alreadyQueued.id
+        }
+
         val (displayName, sizeBytes, mimeType) = queryUriMeta(uri)
         val id = UUID.randomUUID().toString()
         val stableFileId = UUID.randomUUID().toString()
@@ -116,7 +156,8 @@ class TransferEngine(
             status = TransferStatus.QUEUED,
             targetFolderId = targetFolderId,
             fileId = stableFileId,
-            localUriString = uri.toString(),
+            localUriString = uriString,
+            sha256Hint = precomputedSha256 ?: "",
             sourceBucket = sourceBucket,
             targetChatId = session.profile.vaultChatId
         )
@@ -380,41 +421,21 @@ class TransferEngine(
             updateItem(transferId) { it.copy(sha256Hint = sha256, totalBytes = effectiveSize) }
         }
 
-        // Deduplication check inside current vault (only if no partial chunks uploaded for this transfer)
+        // Strict deduplication: never back up a file twice once its SHA-256 exists in this vault.
         if (snapshot.completedChunks.isEmpty()) {
             val existing = db.findActiveBySha256(sha256)
             if (existing != null) {
-                if (existing.folderId == snapshot.targetFolderId) {
-                    updateItem(transferId) {
-                        it.copy(
-                            status = TransferStatus.COMPLETED,
-                            processedBytes = effectiveSize,
-                            totalBytes = effectiveSize,
-                            speedBytesPerSec = 0L,
-                            errorMessage = "Skipped duplicate (SHA-256 matched existing backup)"
-                        )
-                    }
-                    return
-                } else {
-                    val pointerCopy = existing.copy(
-                        id = UUID.randomUUID().toString(),
-                        folderId = snapshot.targetFolderId,
-                        name = fileName,
-                        createdAtMs = System.currentTimeMillis(),
-                        updatedAtMs = System.currentTimeMillis()
+                updateItem(transferId) {
+                    it.copy(
+                        status = TransferStatus.COMPLETED,
+                        processedBytes = effectiveSize,
+                        totalBytes = effectiveSize,
+                        fileId = existing.id,
+                        speedBytesPerSec = 0L,
+                        errorMessage = "Already backed up (SHA-256 matched — skipped 2nd upload)"
                     )
-                    db.upsertFile(pointerCopy)
-                    updateItem(transferId) {
-                        it.copy(
-                            status = TransferStatus.COMPLETED,
-                            processedBytes = effectiveSize,
-                            totalBytes = effectiveSize,
-                            fileId = pointerCopy.id,
-                            speedBytesPerSec = 0L
-                        )
-                    }
-                    return
                 }
+                return
             }
         }
 

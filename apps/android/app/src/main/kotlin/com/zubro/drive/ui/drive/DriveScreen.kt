@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderZip
@@ -194,6 +195,7 @@ fun DriveScreen(
     onRestoreFolder: (VaultFolder) -> Unit,
     onDeleteFolderForever: (VaultFolder) -> Unit,
     onOpenFile: (VaultFile) -> Unit,
+    onDownloadFile: (VaultFile) -> Unit,
     onRenameFile: (VaultFile, String) -> Unit,
     onMoveFile: (VaultFile, String?) -> Unit,
     onToggleStarFile: (VaultFile) -> Unit,
@@ -214,6 +216,7 @@ fun DriveScreen(
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onBatchMoveFiles: (String?) -> Unit,
+    onBatchDownloadFiles: () -> Unit,
     onBatchStar: () -> Unit,
     onBatchTrash: () -> Unit,
     onBatchRestore: () -> Unit,
@@ -266,6 +269,9 @@ fun DriveScreen(
                             }
                         } else {
                             if (state.selectedFileIds.isNotEmpty()) {
+                                IconButton(onClick = onBatchDownloadFiles) {
+                                    Icon(Icons.Outlined.Download, contentDescription = "Download selected", tint = VaultOnAccent)
+                                }
                                 IconButton(
                                     onClick = {
                                         val selectedFiles = state.visibleFiles.filter { it.id in state.selectedFileIds }
@@ -582,6 +588,7 @@ fun DriveScreen(
                                     else if (!file.isTrashed) onOpenFile(file)
                                 },
                                 onLongClick = { onToggleSelectFile(file.id) },
+                                onDownload = { onDownloadFile(file) },
                                 onRename = { renameTargetFile = file },
                                 onMove = { moveTargetFile = file },
                                 onInfo = { infoTargetFile = file },
@@ -641,6 +648,7 @@ fun DriveScreen(
                                 else if (!file.isTrashed) onOpenFile(file)
                             },
                             onLongClick = { onToggleSelectFile(file.id) },
+                            onDownload = { onDownloadFile(file) },
                             onRename = { renameTargetFile = file },
                             onMove = { moveTargetFile = file },
                             onInfo = { infoTargetFile = file },
@@ -1020,6 +1028,7 @@ private fun FileGridCard(
     inTrash: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onDownload: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
     onInfo: () -> Unit,
@@ -1097,7 +1106,7 @@ private fun FileGridCard(
                     }
                     FileContextMenu(
                         menuOpen, { menuOpen = false }, file.isStarred, file.keepOffline, inTrash,
-                        onRename, onMove, onInfo, onToggleStar, onToggleKeepOffline, onExportSharePack, onTrash, onRestore, onDeleteForever
+                        onDownload, onRename, onMove, onInfo, onToggleStar, onToggleKeepOffline, onExportSharePack, onTrash, onRestore, onDeleteForever
                     )
                 }
             }
@@ -1114,6 +1123,7 @@ private fun FileListRow(
     inTrash: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onDownload: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
     onInfo: () -> Unit,
@@ -1163,7 +1173,7 @@ private fun FileListRow(
                 }
                 FileContextMenu(
                     menuOpen, { menuOpen = false }, file.isStarred, file.keepOffline, inTrash,
-                    onRename, onMove, onInfo, onToggleStar, onToggleKeepOffline, onExportSharePack, onTrash, onRestore, onDeleteForever
+                    onDownload, onRename, onMove, onInfo, onToggleStar, onToggleKeepOffline, onExportSharePack, onTrash, onRestore, onDeleteForever
                 )
             }
         }
@@ -1205,6 +1215,7 @@ private fun FileContextMenu(
     isStarred: Boolean,
     keepOffline: Boolean,
     inTrash: Boolean,
+    onDownload: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
     onInfo: () -> Unit,
@@ -1217,6 +1228,7 @@ private fun FileContextMenu(
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         if (!inTrash) {
+            DropdownMenuItem(text = { Text("Download to Phone") }, leadingIcon = { Icon(Icons.Outlined.Download, null) }, onClick = { onDismiss(); onDownload() })
             DropdownMenuItem(text = { Text("Details, OCR & Hash") }, leadingIcon = { Icon(Icons.Outlined.Info, null) }, onClick = { onDismiss(); onInfo() })
             DropdownMenuItem(
                 text = { Text(if (keepOffline) "Remove Offline Pin" else "Keep Offline (Encrypted)") },

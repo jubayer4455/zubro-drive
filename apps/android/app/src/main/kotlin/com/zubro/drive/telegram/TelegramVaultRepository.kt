@@ -26,6 +26,7 @@ data class ChannelBackupProbe(
     val chatId: Long,
     val hasIndexBackup: Boolean,
     val indexMessageId: Long = 0L,
+    val indexCaption: String = "",
     val chunkMessagesCount: Int = 0
 )
 
@@ -297,11 +298,13 @@ class TelegramVaultRepository(private val client: VaultTdClient) {
         runCatching { client.send(TdApi.OpenChat(chatId)) }
         return try {
             var latestIndexId = 0L
+            var latestCaption = ""
             var chunkCount = 0
 
             val pinned = runCatching { client.send(TdApi.GetChatPinnedMessage(chatId)) }.getOrNull()
             if (isVaultIndexMessage(pinned)) {
                 latestIndexId = pinned!!.id
+                latestCaption = (pinned.content as? TdApi.MessageDocument)?.caption?.text ?: ""
             }
 
             val searched = runCatching {
@@ -317,7 +320,10 @@ class TelegramVaultRepository(private val client: VaultTdClient) {
                 )
             }.getOrNull()
             searched?.messages?.firstOrNull { isVaultIndexMessage(it) }?.let { msg ->
-                if (msg.id > latestIndexId) latestIndexId = msg.id
+                if (msg.id > latestIndexId) {
+                    latestIndexId = msg.id
+                    latestCaption = (msg.content as? TdApi.MessageDocument)?.caption?.text ?: ""
+                }
             }
 
             var fromMsgId = 0L
@@ -330,6 +336,7 @@ class TelegramVaultRepository(private val client: VaultTdClient) {
                 for (m in msgs) {
                     if (isVaultIndexMessage(m) && m.id > latestIndexId) {
                         latestIndexId = m.id
+                        latestCaption = (m.content as? TdApi.MessageDocument)?.caption?.text ?: ""
                     } else if (isVaultChunkMessage(m)) {
                         chunkCount++
                     }
@@ -343,6 +350,7 @@ class TelegramVaultRepository(private val client: VaultTdClient) {
                 chatId = chatId,
                 hasIndexBackup = latestIndexId > 0L,
                 indexMessageId = latestIndexId,
+                indexCaption = latestCaption,
                 chunkMessagesCount = chunkCount
             )
         } finally {

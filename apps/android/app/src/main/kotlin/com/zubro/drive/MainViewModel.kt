@@ -3,6 +3,7 @@ package com.zubro.drive
 import android.app.Application
 import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -28,6 +29,7 @@ import com.zubro.drive.data.db.VaultFolder
 import com.zubro.drive.data.db.VaultStorageStats
 import com.zubro.drive.engine.AutoBackupSignal
 import com.zubro.drive.engine.AutoBackupWorkScheduler
+import com.zubro.drive.engine.DecryptedRecoveryPackage
 import com.zubro.drive.engine.DeviceMediaBucket
 import com.zubro.drive.engine.EncryptedVaultMediaDataSource
 import com.zubro.drive.engine.FreeUpSpaceManager
@@ -92,8 +94,20 @@ enum class SortOption {
     SIZE_DESC
 }
 
+enum class RestoreAutoMode {
+    NONE,
+    LOGIN_WITH_PASSWORD,
+    FORGOT_WITH_RECOVERY_CODE
+}
+
 data class RestoreWizardState(
     val active: Boolean = false,
+    val autoMode: RestoreAutoMode = RestoreAutoMode.NONE,
+    val targetUsername: String = "",
+    val pendingPassword: String = "",
+    val pendingRecoveryCode: String = "",
+    val newPasswordAfterRecovery: String = "",
+    val isScanningChannels: Boolean = false,
     val customApiId: Int = BuildConfig.DEFAULT_TG_API_ID,
     val customApiHash: String = BuildConfig.DEFAULT_TG_API_HASH,
     val tgAuthState: TgAuthState = TgAuthState.Uninitialized,
@@ -121,6 +135,7 @@ data class DriveUiState(
     val allPhotosAndVideos: List<VaultFile> = emptyList(),
     val selectedFolderIds: Set<String> = emptySet(),
     val selectedFileIds: Set<String> = emptySet(),
+    val selectedPhotoIds: Set<String> = emptySet(),
     val transfers: List<TransferItem> = emptyList(),
     val stats: VaultStorageStats = VaultStorageStats(),
     val searchQuery: String = "",
@@ -141,6 +156,7 @@ data class DriveUiState(
     val updateState: UpdateCheckState = UpdateCheckState(),
     val spaceCleanerSummary: SpaceCleanerSummary? = null,
     val pendingLockedDepositsCount: Int = 0,
+    val pendingNewRecoveryCode: String? = null,
     val isBusy: Boolean = false,
     val statusBanner: String? = null,
     val errorBanner: String? = null,
@@ -202,6 +218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             allPhotosAndVideos = emptyList(),
                             selectedFolderIds = emptySet(),
                             selectedFileIds = emptySet(),
+                            selectedPhotoIds = emptySet(),
                             transfers = emptyList(),
                             tgAuthState = TgAuthState.Uninitialized,
                             tgUser = null,
@@ -581,7 +598,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.Default) {
-                    val (profile, rootKey) = registry.createAccount(
+                    val created = registry.createAccountWithRecovery(
                         username = username,
                         displayName = displayName,
                         password = password.toCharArray(),
@@ -590,15 +607,173 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         defaultApiHash = BuildConfig.DEFAULT_TG_API_HASH
                     )
                     try {
-                        VaultSessionManager.openSession(appContext, profile, rootKey)
+                        withContext(Dispatchers.Main) {
+                            cancelRestoreWizard()
+                            _uiState.update { it.copy(pendingNewRecoveryCode = created.recoveryCode) }
+                        }
+                        VaultSessionManager.openSession(appContext, created.profile, created.rootKey)
                     } finally {
-                        rootKey.fill(0)
+                        created.rootKey.fill(0)
                     }
                 }
             }.onFailure { e ->
                 _uiState.update { it.copy(errorBanner = e.message ?: "Account creation failed") }
             }
         }
+    }
+
+    fun dismissNewRecoveryCode() {
+        _uiState.update { it.copy(pendingNewRecoveryCode = null) }
+    }
+
+    fun regenerateRecoveryCode() {
+        val session = VaultSessionManager.activeSession.value ?: return
+        if (session.isDecoyMode) return
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.Default) {
+                    val rootCopy = session.masterKeyCopy()
+                    try {
+                        val (updated, code) = registry.regenerateRecoveryCode(session.profile.vaultId, rootCopy)
+                        withContext(Dispatchers.Main) {
+                            VaultSessionManager.refreshProfile(updated)
+                            _uiState.update {
+                                it.copy(
+                                    activeProfile = updated,
+                                    pendingNewRecoveryCode = code,
+                                    statusBanner = "Generated new Recovery Key — save it safely"
+                                )
+                            }
+                            scheduleDebouncedAutoPin(1_500L)
+                        }
+                    } finally {
+                        rootCopy.fill(0)
+                    }
+                }
+            }.onFailure { e ->
+                _uiState.update { it.copy(errorBanner = e.message ?: "Unable to generate recovery key") }
+            }
+        }
+    }
+
+    fun resetPasswordWithLocalRecoveryCode(vaultId: String, recoveryCode: String, newPassword: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, errorBanner = null) }
+            runCatching {
+                withContext(Dispatchers.Default) {
+                    val (updated, rootKey) = registry.resetPasswordWithRecoveryCode(
+                        vaultId = vaultId,
+                        recoveryCode = recoveryCode,
+                        newPassword = newPassword.toCharArray()
+                    )
+                    try {
+                        VaultSessionManager.openSession(appContext, updated, rootKey)
+                    } finally {
+                        rootKey.fill(0)
+                    }
+                }
+            }.onSuccess {
+                _uiState.update { it.copy(statusBanner = "Master password reset cleanly") }
+                scheduleDebouncedAutoPin(2_500L)
+            }.onFailure { e ->
+                _uiState.update { it.copy(errorBanner = e.message ?: "Recovery code verification failed") }
+            }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun resetPasswordWithBiometrics(activity: FragmentActivity, profile: VaultProfile, newPassword: String) {
+        if (newPassword.length < 8) {
+            _uiState.update { it.copy(errorBanner = "New password must be at least 8 characters") }
+            return
+        }
+        val ivB64 = profile.wrappedBioIvB64 ?: run {
+            _uiState.update { it.copy(errorBanner = "Biometric unlock is not enabled for @${profile.username}") }
+            return
+        }
+        runCatching {
+            val cipher = BiometricKeyManager.createDecryptCipher(
+                profile.vaultId,
+                VaultCrypto.androidBase64Decode(ivB64)
+            )
+            BiometricKeyManager.showBiometricCryptoPrompt(
+                activity = activity,
+                title = "Reset Password for @${profile.username}",
+                subtitle = "Confirm biometrics to set your new Master Password",
+                cipher = cipher,
+                onSuccess = { authedCipher ->
+                    viewModelScope.launch {
+                        runCatching {
+                            withContext(Dispatchers.Default) {
+                                val (unlocked, rootKey) = registry.unlockWithBiometricCipher(profile.vaultId, authedCipher)
+                                try {
+                                    val updated = registry.resetPasswordWithBiometricRootKey(
+                                        vaultId = unlocked.vaultId,
+                                        rootKey = rootKey,
+                                        newPassword = newPassword.toCharArray()
+                                    )
+                                    VaultSessionManager.openSession(appContext, updated, rootKey)
+                                } finally {
+                                    rootKey.fill(0)
+                                }
+                            }
+                        }.onSuccess {
+                            _uiState.update { it.copy(statusBanner = "Master password reset via Biometrics") }
+                            scheduleDebouncedAutoPin(2_500L)
+                        }.onFailure { err ->
+                            _uiState.update { it.copy(errorBanner = err.message ?: "Password reset failed") }
+                        }
+                    }
+                },
+                onError = { msg -> _uiState.update { it.copy(errorBanner = msg) } }
+            )
+        }.onFailure {
+            _uiState.update { it.copy(errorBanner = "Biometric key unavailable. Use your Recovery Code instead.") }
+        }
+    }
+
+    fun signInWithUserIdAndPassword(username: String, password: String) {
+        val clean = username.trim().lowercase().removePrefix("@")
+        if (clean.length < 3 || password.length < 8) {
+            _uiState.update { it.copy(errorBanner = "Enter your User ID (3+ chars) and Master Password (8+ chars)") }
+            return
+        }
+        val localMatch = registry.findAccountByUsername(clean)
+        if (localMatch != null) {
+            unlockWithPassword(localMatch.vaultId, password)
+            return
+        }
+        startAutoTelegramSession(
+            autoMode = RestoreAutoMode.LOGIN_WITH_PASSWORD,
+            targetUsername = clean,
+            pendingPassword = password
+        )
+    }
+
+    fun startForgotPasswordRemoteRecovery(username: String, recoveryCode: String, newPassword: String) {
+        val clean = username.trim().lowercase().removePrefix("@")
+        val normalized = VaultAccountRegistry.normalizeRecoveryCode(recoveryCode)
+        if (normalized.length < 16 || newPassword.length < 8) {
+            _uiState.update {
+                it.copy(
+                    restoreWizard = it.restoreWizard.copy(
+                        errorMessage = "Enter your full Recovery Code (ZBR-...) and a new 8+ char password"
+                    )
+                )
+            }
+            return
+        }
+        val localMatch = if (clean.isNotBlank()) registry.findAccountByUsername(clean) else null
+        if (localMatch != null) {
+            resetPasswordWithLocalRecoveryCode(localMatch.vaultId, recoveryCode, newPassword)
+            return
+        }
+        startAutoTelegramSession(
+            autoMode = RestoreAutoMode.FORGOT_WITH_RECOVERY_CODE,
+            targetUsername = clean,
+            pendingRecoveryCode = recoveryCode,
+            newPasswordAfterRecovery = newPassword
+        )
     }
 
     fun unlockWithPassword(vaultId: String, password: String) {
@@ -958,7 +1133,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Drive, Multi-Select, Notes & File Operations ----
 
     fun selectTab(tab: DriveTab) {
-        _uiState.update { it.copy(selectedTab = tab, selectedFolderIds = emptySet(), selectedFileIds = emptySet()) }
+        _uiState.update {
+            it.copy(
+                selectedTab = tab,
+                selectedFolderIds = emptySet(),
+                selectedFileIds = emptySet(),
+                selectedPhotoIds = emptySet()
+            )
+        }
         if (tab == DriveTab.SETTINGS) {
             refreshDeviceBuckets()
         }
@@ -1367,10 +1549,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun uploadUris(uris: List<Uri>) {
         val session = VaultSessionManager.activeSession.value ?: return
-        if (session.isDecoyMode) {
-            _uiState.update { it.copy(errorBanner = "Connect Telegram in Settings to upload cloud files") }
-            return
-        }
+        val db = activeDb ?: return
         val engine = transferEngine ?: run {
             _uiState.update { it.copy(errorBanner = "Connect your Telegram account before uploading") }
             return
@@ -1380,8 +1559,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val folderId = _uiState.value.currentFolderId
-        uris.forEach { uri -> engine.enqueueUpload(uri, folderId) }
-        _uiState.update { it.copy(statusBanner = "Queued ${uris.size} encrypted upload(s)") }
+        viewModelScope.launch {
+            val (queuedCount, skippedCount) = withContext(Dispatchers.IO) {
+                val knownHashes = db.allActiveSha256Set()
+                val (rawActiveUris, activeHashes) = engine.activeUploadUrisAndHashes()
+                val activeUris = rawActiveUris.toHashSet()
+                knownHashes.addAll(activeHashes)
+                var queued = 0
+                var skipped = 0
+                for (uri in uris) {
+                    val uriStr = uri.toString()
+                    if (uriStr in activeUris) {
+                        skipped++
+                        continue
+                    }
+                    val hash = appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                        VaultCrypto.sha256Hex(stream).first
+                    }
+                    if (hash != null && hash in knownHashes) {
+                        skipped++
+                        continue
+                    }
+                    if (hash != null) knownHashes += hash
+                    activeUris.add(uriStr)
+                    engine.enqueueUpload(uri, folderId, precomputedSha256 = hash)
+                    queued++
+                }
+                queued to skipped
+            }
+            val msg = when {
+                queuedCount > 0 && skippedCount > 0 -> "Queued $queuedCount new file(s) · Skipped $skippedCount duplicate(s)"
+                queuedCount > 0 -> "Queued $queuedCount encrypted upload(s)"
+                skippedCount > 0 -> "All $skippedCount selected file(s) are already backed up"
+                else -> return@launch
+            }
+            _uiState.update { it.copy(statusBanner = msg) }
+        }
     }
 
     fun enqueuePendingShare(uris: List<Uri>) {
@@ -1513,27 +1726,188 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun togglePhotoSelection(fileId: String) {
+        _uiState.update { s ->
+            val next = s.selectedPhotoIds.toMutableSet()
+            if (!next.add(fileId)) next.remove(fileId)
+            s.copy(selectedPhotoIds = next)
+        }
+    }
+
+    fun selectAllPhotos() {
+        _uiState.update { s ->
+            s.copy(selectedPhotoIds = s.allPhotosAndVideos.map { it.id }.toSet())
+        }
+    }
+
+    fun clearPhotoSelection() {
+        _uiState.update { it.copy(selectedPhotoIds = emptySet()) }
+    }
+
+    fun downloadSelectedDriveFiles() {
+        val s = _uiState.value
+        val targets = s.visibleFiles.filter { it.id in s.selectedFileIds }
+        clearSelection()
+        downloadVaultFilesToDevice(targets)
+    }
+
+    fun downloadSelectedPhotos() {
+        val s = _uiState.value
+        val targets = s.allPhotosAndVideos.filter { it.id in s.selectedPhotoIds }
+        clearPhotoSelection()
+        downloadVaultFilesToDevice(targets)
+    }
+
+    fun downloadVaultFilesToDevice(files: List<VaultFile>) {
+        val unique = files.distinctBy { it.id }.filter { it.chunks.isNotEmpty() }
+        if (unique.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "No backed-up files selected for download") }
+            return
+        }
+        val session = VaultSessionManager.activeSession.value ?: return
+        val engine = transferEngine
+
+        if (unique.size > 1) {
+            _uiState.update { it.copy(statusBanner = "Downloading ${unique.size} backed-up files to Gallery & Downloads...") }
+        } else {
+            _uiState.update { it.copy(statusBanner = "Saving '${unique.first().name}' to phone...") }
+        }
+
+        val total = unique.size
+        val savedCount = AtomicInteger(0)
+        val failCount = AtomicInteger(0)
+
+        fun reportProgress(lastFileName: String) {
+            val done = savedCount.get()
+            val failed = failCount.get()
+            val finished = done + failed
+            if (total == 1) {
+                if (done == 1) {
+                    _uiState.update { it.copy(statusBanner = "Saved '$lastFileName' to Gallery / Downloads/ZubroDrive") }
+                }
+            } else if (finished >= total) {
+                val msg = if (failed == 0) {
+                    "Downloaded all $done item(s) to Phone Gallery & Downloads"
+                } else {
+                    "Downloaded $done/$total item(s) ($failed failed)"
+                }
+                _uiState.update { it.copy(statusBanner = msg) }
+            }
+        }
+
+        for (file in unique) {
+            val cached = engine?.getExistingDecryptedFile(file) ?: existingLocalDecrypted(session, file)
+            if (cached != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { saveFileToDeviceStorage(file, cached) }
+                        .onSuccess { savedCount.incrementAndGet(); reportProgress(file.name) }
+                        .onFailure { e ->
+                            failCount.incrementAndGet()
+                            _uiState.update { it.copy(errorBanner = e.message ?: "Save failed") }
+                            reportProgress(file.name)
+                        }
+                }
+                continue
+            }
+
+            val allOfflinePresent = file.chunks.all { c -> session.offlineCacheFileFor(file.id, c.chunkIndex).exists() }
+            if (allOfflinePresent) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val ready = decryptFromOfflineChunks(session, file)
+                        saveFileToDeviceStorage(file, ready)
+                    }.onSuccess {
+                        savedCount.incrementAndGet()
+                        reportProgress(file.name)
+                    }.onFailure { e ->
+                        failCount.incrementAndGet()
+                        _uiState.update { it.copy(errorBanner = e.message ?: "Offline save failed") }
+                        reportProgress(file.name)
+                    }
+                }
+                continue
+            }
+
+            if (engine == null) {
+                failCount.incrementAndGet()
+                _uiState.update { it.copy(errorBanner = "Connect Telegram first to download '${file.name}'") }
+                reportProgress(file.name)
+                continue
+            }
+
+            engine.enqueueDownloadToSecureCache(
+                vaultFile = file,
+                onReady = { readyFile ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching { saveFileToDeviceStorage(file, readyFile) }
+                            .onSuccess {
+                                savedCount.incrementAndGet()
+                                reportProgress(file.name)
+                            }
+                            .onFailure { e ->
+                                failCount.incrementAndGet()
+                                _uiState.update { it.copy(errorBanner = e.message ?: "Export failed") }
+                                reportProgress(file.name)
+                            }
+                    }
+                },
+                onError = { err ->
+                    failCount.incrementAndGet()
+                    _uiState.update { it.copy(errorBanner = err) }
+                    reportProgress(file.name)
+                }
+            )
+        }
+    }
+
+    private fun saveFileToDeviceStorage(file: VaultFile, localDecrypted: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collectionUri: Uri
+            val relPath: String
+            when (file.category) {
+                MediaCategory.IMAGE -> {
+                    collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    relPath = Environment.DIRECTORY_PICTURES + "/ZubroDrive"
+                }
+                MediaCategory.VIDEO -> {
+                    collectionUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    relPath = Environment.DIRECTORY_MOVIES + "/ZubroDrive"
+                }
+                else -> {
+                    collectionUri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                    relPath = Environment.DIRECTORY_DOWNLOADS + "/ZubroDrive"
+                }
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+                put(MediaStore.MediaColumns.MIME_TYPE, file.mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            }
+            val uri = appContext.contentResolver.insert(collectionUri, values)
+                ?: throw IllegalStateException("MediaStore export unavailable for ${file.name}")
+            appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                localDecrypted.inputStream().use { it.copyTo(out) }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val baseDir = when (file.category) {
+                MediaCategory.IMAGE -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                MediaCategory.VIDEO -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+                else -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            }
+            val dir = File(baseDir, "ZubroDrive").apply { mkdirs() }
+            val dest = File(dir, file.name)
+            localDecrypted.copyTo(dest, overwrite = true)
+            MediaScannerConnection.scanFile(appContext, arrayOf(dest.absolutePath), arrayOf(file.mimeType), null)
+        }
+    }
+
     fun exportDecryptedToDownloads(file: VaultFile, localDecrypted: File) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-                        put(MediaStore.Downloads.MIME_TYPE, file.mimeType)
-                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ZubroDrive")
-                    }
-                    val uri = appContext.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: throw IllegalStateException("MediaStore export unavailable")
-                    appContext.contentResolver.openOutputStream(uri)?.use { out ->
-                        localDecrypted.inputStream().use { it.copyTo(out) }
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "ZubroDrive").apply { mkdirs() }
-                    localDecrypted.copyTo(File(dir, file.name), overwrite = true)
-                }
+                saveFileToDeviceStorage(file, localDecrypted)
             }.onSuccess {
-                _uiState.update { it.copy(statusBanner = "Saved decrypted copy to Downloads/ZubroDrive/${file.name}") }
+                _uiState.update { it.copy(statusBanner = "Saved '${file.name}' to Gallery / Downloads/ZubroDrive") }
             }.onFailure { e ->
                 _uiState.update { it.copy(errorBanner = e.message ?: "Export failed") }
             }
@@ -1906,9 +2280,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---- Welcome Screen One-Flow Telegram & Offline Backup Restore ----
+    // ---- Welcome Screen One-Flow Telegram & Offline Backup Restore + Cross-Device User ID Login ----
 
     fun startTelegramRestoreWizard(
+        customApiId: Int = BuildConfig.DEFAULT_TG_API_ID,
+        customApiHash: String = BuildConfig.DEFAULT_TG_API_HASH
+    ) {
+        startAutoTelegramSession(
+            autoMode = RestoreAutoMode.NONE,
+            customApiId = customApiId,
+            customApiHash = customApiHash
+        )
+    }
+
+    private fun startAutoTelegramSession(
+        autoMode: RestoreAutoMode,
+        targetUsername: String = "",
+        pendingPassword: String = "",
+        pendingRecoveryCode: String = "",
+        newPasswordAfterRecovery: String = "",
         customApiId: Int = BuildConfig.DEFAULT_TG_API_ID,
         customApiHash: String = BuildConfig.DEFAULT_TG_API_HASH
     ) {
@@ -1916,8 +2306,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (customApiId <= 0 || cleanHash.length < 16) {
             _uiState.update {
                 it.copy(
-                    restoreWizard = it.restoreWizard.copy(
+                    restoreWizard = RestoreWizardState(
                         active = true,
+                        autoMode = autoMode,
+                        targetUsername = targetUsername,
+                        pendingPassword = pendingPassword,
+                        pendingRecoveryCode = pendingRecoveryCode,
+                        newPasswordAfterRecovery = newPasswordAfterRecovery,
                         customApiId = customApiId,
                         customApiHash = cleanHash,
                         tgAuthState = TgAuthState.Uninitialized,
@@ -1956,6 +2351,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 restoreWizard = RestoreWizardState(
                     active = true,
+                    autoMode = autoMode,
+                    targetUsername = targetUsername,
+                    pendingPassword = pendingPassword,
+                    pendingRecoveryCode = pendingRecoveryCode,
+                    newPasswordAfterRecovery = newPasswordAfterRecovery,
                     customApiId = customApiId,
                     customApiHash = cleanHash,
                     tgAuthState = TgAuthState.Initializing
@@ -1982,7 +2382,271 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             )
                         }
+                        val curMode = _uiState.value.restoreWizard.autoMode
+                        if (curMode != RestoreAutoMode.NONE) {
+                            tryAutoRecoverAcrossChannels(repo, channels)
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    private suspend fun tryAutoRecoverAcrossChannels(
+        repo: TelegramVaultRepository,
+        channels: List<com.zubro.drive.telegram.TelegramChannelInfo>
+    ) {
+        val wizard = _uiState.value.restoreWizard
+        val target = wizard.targetUsername.trim().lowercase()
+        val ordered = channels.sortedWith(
+            compareByDescending<com.zubro.drive.telegram.TelegramChannelInfo> {
+                target.isNotBlank() && it.title.contains("@$target", ignoreCase = true)
+            }.thenByDescending {
+                it.title.contains("ZubroDrive Vault", ignoreCase = true)
+            }.thenByDescending {
+                it.isSavedMessages
+            }
+        )
+
+        _uiState.update {
+            it.copy(restoreWizard = it.restoreWizard.copy(isScanningChannels = true, isBusy = true, errorMessage = null))
+        }
+
+        var foundAnyBackup = false
+        var wrongCredentialForUser: Pair<com.zubro.drive.telegram.TelegramChannelInfo, com.zubro.drive.telegram.ChannelBackupProbe>? = null
+
+        for (ch in ordered) {
+            val probe = runCatching { withContext(Dispatchers.IO) { repo.probeChannelBackup(ch.chatId) } }.getOrNull() ?: continue
+            if (!probe.hasIndexBackup || probe.indexMessageId == 0L) continue
+            foundAnyBackup = true
+
+            if (target.isNotBlank() &&
+                probe.indexCaption.contains("@", ignoreCase = true) &&
+                !probe.indexCaption.contains("@$target", ignoreCase = true) &&
+                ordered.any { it.title.contains("@$target", ignoreCase = true) }
+            ) {
+                continue
+            }
+
+            val pkgAttempt = runCatching {
+                withContext(Dispatchers.IO) {
+                    val file = repo.downloadDocumentForMessage(ch.chatId, probe.indexMessageId) { _, _ -> }
+                    val bytes = file.readBytes()
+                    when (wizard.autoMode) {
+                        RestoreAutoMode.LOGIN_WITH_PASSWORD ->
+                            VaultRecoveryManager.decryptRecoveryPackageWithPassword(bytes, wizard.pendingPassword.toCharArray())
+                        RestoreAutoMode.FORGOT_WITH_RECOVERY_CODE ->
+                            VaultRecoveryManager.decryptRecoveryPackageWithRecoveryCode(bytes, wizard.pendingRecoveryCode)
+                        RestoreAutoMode.NONE -> throw IllegalStateException("Unsupported")
+                    }
+                }
+            }
+
+            if (pkgAttempt.isSuccess) {
+                val pkg = pkgAttempt.getOrThrow()
+                if (target.isNotBlank() && !pkg.snapshot.vaultUsername.equals(target, ignoreCase = true)) {
+                    // Continue scanning if user specifically asked for @target unless it's the direct channel match
+                    if (!ch.title.contains("@$target", ignoreCase = true)) {
+                        pkg.rootKey.fill(0)
+                        continue
+                    }
+                }
+                val passwordForNewLocal = if (wizard.autoMode == RestoreAutoMode.FORGOT_WITH_RECOVERY_CODE) {
+                    wizard.newPasswordAfterRecovery.toCharArray()
+                } else {
+                    wizard.pendingPassword.toCharArray()
+                }
+                finalizeRecoveredVaultSession(
+                    pkg = pkg,
+                    accountPassword = passwordForNewLocal,
+                    telegramApiId = wizard.customApiId,
+                    telegramApiHash = wizard.customApiHash,
+                    channelChatId = ch.chatId,
+                    channelTitle = ch.title,
+                    migrateRecoveryTdLib = true,
+                    needRePinAfterReset = wizard.autoMode == RestoreAutoMode.FORGOT_WITH_RECOVERY_CODE,
+                    bannerText = if (wizard.autoMode == RestoreAutoMode.FORGOT_WITH_RECOVERY_CODE) {
+                        "Password reset & restored ${pkg.snapshot.files.size} files for @${pkg.snapshot.vaultUsername}"
+                    } else {
+                        "Welcome back @${pkg.snapshot.vaultUsername} · ${pkg.snapshot.files.size} file(s) restored"
+                    }
+                )
+                return
+            } else {
+                val captionMatchedTarget = target.isNotBlank() && (
+                    probe.indexCaption.contains("@$target", ignoreCase = true) ||
+                        ch.title.contains("@$target", ignoreCase = true)
+                    )
+                if (captionMatchedTarget || wrongCredentialForUser == null) {
+                    wrongCredentialForUser = ch to probe
+                    if (captionMatchedTarget) break
+                }
+            }
+        }
+
+        _uiState.update { st ->
+            val matched = wrongCredentialForUser
+            val msg = when {
+                matched != null && st.restoreWizard.autoMode == RestoreAutoMode.FORGOT_WITH_RECOVERY_CODE ->
+                    "Recovery Code did not match backup in '${matched.first.title}'. Verify the code or select another channel."
+                matched != null ->
+                    "Incorrect Master Password for '${matched.first.title}'. Re-enter password below or use Forgot Password."
+                !foundAnyBackup ->
+                    "Connected to Telegram, but no ZUBRODRIVE_INDEX backup was found. Pick any channel below or import a .zdidx file."
+                else ->
+                    "No matching backup found for @${target}. Select any channel manually below."
+            }
+            st.copy(
+                restoreWizard = st.restoreWizard.copy(
+                    isScanningChannels = false,
+                    isBusy = false,
+                    selectedChannel = matched?.first,
+                    channelProbe = matched?.second,
+                    errorMessage = msg
+                )
+            )
+        }
+    }
+
+    private suspend fun finalizeRecoveredVaultSession(
+        pkg: DecryptedRecoveryPackage,
+        accountPassword: CharArray,
+        telegramApiId: Int,
+        telegramApiHash: String,
+        channelChatId: Long,
+        channelTitle: String,
+        migrateRecoveryTdLib: Boolean,
+        needRePinAfterReset: Boolean,
+        bannerText: String
+    ) {
+        withContext(Dispatchers.IO) {
+            val tdKeyCopy = if (migrateRecoveryTdLib) recoveryTdKey?.copyOf() else null
+            try {
+                if (migrateRecoveryTdLib) {
+                    restoreTdJob?.cancel()
+                    restoreTdJob = null
+                    restoreTdClient?.closeAndAwait(2500L)
+                    restoreTdClient = null
+                    restoreTdRepo = null
+                }
+
+                var createdProfile = registry.importRecoveredAccount(
+                    username = pkg.snapshot.vaultUsername,
+                    displayName = pkg.snapshot.vaultDisplayName,
+                    password = accountPassword,
+                    recoveredRootKey = pkg.rootKey,
+                    telegramApiId = telegramApiId,
+                    telegramApiHash = telegramApiHash,
+                    vaultChatId = channelChatId,
+                    vaultChatTitle = channelTitle,
+                    customTdDbKey = tdKeyCopy,
+                    existingRecoverySaltB64 = pkg.recoverySaltB64,
+                    existingRecoveryWrappedB64 = pkg.recoveryWrappedRootKeyB64
+                )
+
+                var generatedNewCode: String? = null
+                if (!createdProfile.recoveryKeyEnabled) {
+                    val (withRec, code) = registry.regenerateRecoveryCode(createdProfile.vaultId, pkg.rootKey)
+                    createdProfile = withRec
+                    generatedNewCode = code
+                }
+
+                val vaultRootDir = File(appContext.filesDir, "vaults/${createdProfile.vaultId}").apply { mkdirs() }
+                if (migrateRecoveryTdLib) {
+                    val recoveryDir = File(appContext.filesDir, "recovery_tdlib")
+                    val targetTdDir = File(vaultRootDir, "tdlib")
+                    if (recoveryDir.exists()) {
+                        targetTdDir.deleteRecursively()
+                        if (!recoveryDir.renameTo(targetTdDir)) {
+                            recoveryDir.copyRecursively(targetTdDir, overwrite = true)
+                            recoveryDir.deleteRecursively()
+                        }
+                    }
+                }
+
+                val metaKey = VaultCrypto.deriveSubKey(pkg.rootKey, "metadata_v1")
+                val recoveredFileKey = VaultCrypto.deriveSubKey(pkg.rootKey, "files_v1")
+                val primaryKeyId = VaultCrypto.sha256Hex(recoveredFileKey).take(16)
+                recoveredFileKey.fill(0)
+                val initDb = VaultDatabase(appContext, vaultRootDir, metaKey)
+                val finalProfile = try {
+                    VaultRecoveryManager.applyRecoveredSnapshot(
+                        vaultId = createdProfile.vaultId,
+                        currentProfile = createdProfile,
+                        metadataKey = metaKey,
+                        currentPrimaryFileKeyId = primaryKeyId,
+                        db = initDb,
+                        registry = registry,
+                        snapshot = pkg.snapshot,
+                        recoveredRootKey = pkg.rootKey
+                    )
+                } finally {
+                    initDb.close()
+                    metaKey.fill(0)
+                }
+
+                withContext(Dispatchers.Main) {
+                    if (migrateRecoveryTdLib) {
+                        recoveryTdKey?.fill(0)
+                        recoveryTdKey = null
+                    }
+                    _uiState.update {
+                        it.copy(
+                            restoreWizard = RestoreWizardState(),
+                            pendingNewRecoveryCode = generatedNewCode,
+                            statusBanner = bannerText
+                        )
+                    }
+                    VaultSessionManager.openSession(appContext, finalProfile, pkg.rootKey)
+                    if (needRePinAfterReset || generatedNewCode != null) {
+                        scheduleDebouncedAutoPin(3_500L)
+                    }
+                }
+            } finally {
+                accountPassword.fill('\u0000')
+                tdKeyCopy?.fill(0)
+                pkg.rootKey.fill(0)
+            }
+        }
+    }
+
+    fun completeTelegramRestoreWithRecoveryCode(recoveryCode: String, newPassword: String) {
+        val wizard = _uiState.value.restoreWizard
+        val channel = wizard.selectedChannel ?: return
+        val repo = restoreTdRepo ?: return
+        if (newPassword.length < 8) {
+            _uiState.update { it.copy(restoreWizard = it.restoreWizard.copy(errorMessage = "New password must be 8+ chars")) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(restoreWizard = it.restoreWizard.copy(isBusy = true, errorMessage = null)) }
+            runCatching {
+                val pkg = withContext(Dispatchers.IO) {
+                    VaultRecoveryManager.recoverVaultPackageFromTelegramWithCode(
+                        repo = repo,
+                        chatId = channel.chatId,
+                        recoveryCode = recoveryCode
+                    )
+                }
+                finalizeRecoveredVaultSession(
+                    pkg = pkg,
+                    accountPassword = newPassword.toCharArray(),
+                    telegramApiId = wizard.customApiId,
+                    telegramApiHash = wizard.customApiHash,
+                    channelChatId = channel.chatId,
+                    channelTitle = channel.title,
+                    migrateRecoveryTdLib = true,
+                    needRePinAfterReset = true,
+                    bannerText = "Password reset & restored ${pkg.snapshot.files.size} files for @${pkg.snapshot.vaultUsername}"
+                )
+            }.onFailure { e ->
+                _uiState.update {
+                    it.copy(
+                        restoreWizard = it.restoreWizard.copy(
+                            isBusy = false,
+                            errorMessage = e.message ?: "Recovery failed"
+                        )
+                    )
                 }
             }
         }
@@ -2059,84 +2723,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val wizard = _uiState.value.restoreWizard
         val channel = wizard.selectedChannel ?: return
         val repo = restoreTdRepo ?: return
-        val client = restoreTdClient ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(restoreWizard = it.restoreWizard.copy(isBusy = true, errorMessage = null)) }
             runCatching {
-                withContext(Dispatchers.IO) {
-                    val (snapshot, recoveredRootKey) = VaultRecoveryManager.restoreVaultIndexFromTelegram(
+                val pkg = withContext(Dispatchers.IO) {
+                    VaultRecoveryManager.restoreVaultPackageFromTelegram(
                         repo = repo,
                         chatId = channel.chatId,
                         masterPassword = masterPassword.toCharArray()
                     )
-                    val tdKeyCopy = recoveryTdKey?.copyOf()
-                    try {
-                        restoreTdJob?.cancel()
-                        restoreTdJob = null
-                        client.closeAndAwait(2500L)
-                        restoreTdClient = null
-                        restoreTdRepo = null
-
-                        val createdProfile = registry.importRecoveredAccount(
-                            username = snapshot.vaultUsername,
-                            displayName = snapshot.vaultDisplayName,
-                            password = masterPassword.toCharArray(),
-                            recoveredRootKey = recoveredRootKey,
-                            telegramApiId = wizard.customApiId,
-                            telegramApiHash = wizard.customApiHash,
-                            vaultChatId = channel.chatId,
-                            vaultChatTitle = channel.title,
-                            customTdDbKey = tdKeyCopy
-                        )
-
-                        val vaultRootDir = File(appContext.filesDir, "vaults/${createdProfile.vaultId}").apply { mkdirs() }
-                        val recoveryDir = File(appContext.filesDir, "recovery_tdlib")
-                        val targetTdDir = File(vaultRootDir, "tdlib")
-                        if (recoveryDir.exists()) {
-                            targetTdDir.deleteRecursively()
-                            if (!recoveryDir.renameTo(targetTdDir)) {
-                                recoveryDir.copyRecursively(targetTdDir, overwrite = true)
-                                recoveryDir.deleteRecursively()
-                            }
-                        }
-
-                        val metaKey = VaultCrypto.deriveSubKey(recoveredRootKey, "metadata_v1")
-                        val recoveredFileKey = VaultCrypto.deriveSubKey(recoveredRootKey, "files_v1")
-                        val primaryKeyId = VaultCrypto.sha256Hex(recoveredFileKey).take(16)
-                        recoveredFileKey.fill(0)
-                        val initDb = VaultDatabase(appContext, vaultRootDir, metaKey)
-                        val finalProfile = try {
-                            VaultRecoveryManager.applyRecoveredSnapshot(
-                                vaultId = createdProfile.vaultId,
-                                currentProfile = createdProfile,
-                                metadataKey = metaKey,
-                                currentPrimaryFileKeyId = primaryKeyId,
-                                db = initDb,
-                                registry = registry,
-                                snapshot = snapshot,
-                                recoveredRootKey = recoveredRootKey
-                            )
-                        } finally {
-                            initDb.close()
-                            metaKey.fill(0)
-                        }
-
-                        withContext(Dispatchers.Main) {
-                            recoveryTdKey?.fill(0)
-                            recoveryTdKey = null
-                            _uiState.update {
-                                it.copy(
-                                    restoreWizard = RestoreWizardState(),
-                                    statusBanner = "Restored ${snapshot.files.size} files, ${snapshot.folders.size} folders & ${snapshot.notes.size} notes"
-                                )
-                            }
-                            VaultSessionManager.openSession(appContext, finalProfile, recoveredRootKey)
-                        }
-                    } finally {
-                        tdKeyCopy?.fill(0)
-                        recoveredRootKey.fill(0)
-                    }
                 }
+                finalizeRecoveredVaultSession(
+                    pkg = pkg,
+                    accountPassword = masterPassword.toCharArray(),
+                    telegramApiId = wizard.customApiId,
+                    telegramApiHash = wizard.customApiHash,
+                    channelChatId = channel.chatId,
+                    channelTitle = channel.title,
+                    migrateRecoveryTdLib = true,
+                    needRePinAfterReset = false,
+                    bannerText = "Restored ${pkg.snapshot.files.size} files, ${pkg.snapshot.folders.size} folders & ${pkg.snapshot.notes.size} notes"
+                )
             }.onFailure { e ->
                 _uiState.update {
                     it.copy(
@@ -2154,59 +2761,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(restoreWizard = it.restoreWizard.copy(isBusy = true, errorMessage = null)) }
             runCatching {
-                withContext(Dispatchers.IO) {
+                val pkg = withContext(Dispatchers.IO) {
                     val bytes = appContext.contentResolver.openInputStream(srcUri)?.use { it.readBytes() }
                         ?: throw IllegalStateException("Cannot read selected recovery file")
-                    val (snapshot, recoveredRootKey) = VaultRecoveryManager.decryptRecoveryEnvelopeBytes(
+                    VaultRecoveryManager.decryptRecoveryPackageWithPassword(
                         envelopeBytes = bytes,
                         masterPassword = masterPassword.toCharArray()
                     )
-                    try {
-                        val createdProfile = registry.importRecoveredAccount(
-                            username = snapshot.vaultUsername,
-                            displayName = snapshot.vaultDisplayName,
-                            password = masterPassword.toCharArray(),
-                            recoveredRootKey = recoveredRootKey,
-                            telegramApiId = BuildConfig.DEFAULT_TG_API_ID,
-                            telegramApiHash = BuildConfig.DEFAULT_TG_API_HASH,
-                            vaultChatId = snapshot.vaultChatId,
-                            vaultChatTitle = snapshot.vaultChatTitle
-                        )
-                        val vaultRootDir = File(appContext.filesDir, "vaults/${createdProfile.vaultId}").apply { mkdirs() }
-                        val metaKey = VaultCrypto.deriveSubKey(recoveredRootKey, "metadata_v1")
-                        val recoveredFileKey = VaultCrypto.deriveSubKey(recoveredRootKey, "files_v1")
-                        val primaryKeyId = VaultCrypto.sha256Hex(recoveredFileKey).take(16)
-                        recoveredFileKey.fill(0)
-                        val initDb = VaultDatabase(appContext, vaultRootDir, metaKey)
-                        val finalProfile = try {
-                            VaultRecoveryManager.applyRecoveredSnapshot(
-                                vaultId = createdProfile.vaultId,
-                                currentProfile = createdProfile,
-                                metadataKey = metaKey,
-                                currentPrimaryFileKeyId = primaryKeyId,
-                                db = initDb,
-                                registry = registry,
-                                snapshot = snapshot,
-                                recoveredRootKey = recoveredRootKey
-                            )
-                        } finally {
-                            initDb.close()
-                            metaKey.fill(0)
-                        }
-
-                        withContext(Dispatchers.Main) {
-                            cancelRestoreWizard()
-                            _uiState.update {
-                                it.copy(
-                                    statusBanner = "Restored ${snapshot.files.size} files & ${snapshot.notes.size} notes from .zdidx"
-                                )
-                            }
-                            VaultSessionManager.openSession(appContext, finalProfile, recoveredRootKey)
-                        }
-                    } finally {
-                        recoveredRootKey.fill(0)
-                    }
                 }
+                finalizeRecoveredVaultSession(
+                    pkg = pkg,
+                    accountPassword = masterPassword.toCharArray(),
+                    telegramApiId = BuildConfig.DEFAULT_TG_API_ID,
+                    telegramApiHash = BuildConfig.DEFAULT_TG_API_HASH,
+                    channelChatId = pkg.snapshot.vaultChatId,
+                    channelTitle = pkg.snapshot.vaultChatTitle,
+                    migrateRecoveryTdLib = false,
+                    needRePinAfterReset = false,
+                    bannerText = "Restored ${pkg.snapshot.files.size} files & ${pkg.snapshot.notes.size} notes from .zdidx"
+                )
             }.onFailure { e ->
                 _uiState.update {
                     it.copy(

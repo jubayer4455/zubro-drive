@@ -273,7 +273,11 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
             onCreateAccount = { u, d, p, h -> viewModel.createVaultAccount(u, d, p, h) },
             onUnlockPassword = { id, pw -> viewModel.unlockWithPassword(id, pw) },
             onUnlockBiometrics = { act, prof -> viewModel.unlockWithBiometrics(act, prof) },
+            onSignInWithUserId = { u, pw -> viewModel.signInWithUserIdAndPassword(u, pw) },
             onDeleteAccount = { id -> viewModel.deleteAccount(id) },
+            onResetLocalWithRecoveryCode = { id, code, newPw -> viewModel.resetPasswordWithLocalRecoveryCode(id, code, newPw) },
+            onResetLocalWithBiometrics = { act, prof, newPw -> viewModel.resetPasswordWithBiometrics(act, prof, newPw) },
+            onStartRemoteForgotRecovery = { u, code, newPw -> viewModel.startForgotPasswordRemoteRecovery(u, code, newPw) },
             onStartRestoreDefault = { viewModel.startTelegramRestoreWizard() },
             onStartRestoreCustomApi = { id, hash -> viewModel.startTelegramRestoreWizard(id, hash) },
             onRestorePhone = { viewModel.sendRestorePhone(it) },
@@ -281,11 +285,71 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
             onRestore2Fa = { viewModel.submitRestore2Fa(it) },
             onSelectRestoreChannel = { viewModel.selectRestoreChannel(it) },
             onCompleteTelegramRestore = { viewModel.completeTelegramRestore(it) },
+            onCompleteTelegramWithRecoveryCode = { code, newPw -> viewModel.completeTelegramRestoreWithRecoveryCode(code, newPw) },
             onRestoreFromLocalFile = { uri, pw -> viewModel.restoreFromLocalIndexOnWelcome(uri, pw) },
             onCancelRestore = { viewModel.cancelRestoreWizard() },
             onDismissError = { viewModel.clearBanners() }
         )
         return
+    }
+
+    val newRecoveryCode = state.pendingNewRecoveryCode
+    if (newRecoveryCode != null) {
+        val clipboardContext = androidx.compose.ui.platform.LocalContext.current
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.dismissNewRecoveryCode() },
+            title = {
+                androidx.compose.material3.Text(
+                    text = "Save Your Recovery Key",
+                    style = androidx.compose.material3.MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                androidx.compose.foundation.layout.Column(
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
+                ) {
+                    androidx.compose.material3.Text(
+                        text = "Keep this Recovery Key somewhere safe (offline notes or password manager). If you ever forget your Master Password on this or a new phone, this key lets you reset it and recover all encrypted Telegram backups.",
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall
+                    )
+                    androidx.compose.material3.Surface(
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    ) {
+                        androidx.compose.material3.Text(
+                            text = newRecoveryCode,
+                            style = androidx.compose.material3.MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                            ),
+                            modifier = androidx.compose.ui.Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = { viewModel.dismissNewRecoveryCode() }
+                ) {
+                    androidx.compose.material3.Text("Saved Safely")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val cb = clipboardContext.getSystemService(android.content.ClipboardManager::class.java)
+                        cb?.setPrimaryClip(android.content.ClipData.newPlainText("ZubroDrive Recovery Key", newRecoveryCode))
+                        android.widget.Toast.makeText(clipboardContext, "Recovery Key copied", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    androidx.compose.material3.Text("Copy Key")
+                }
+            }
+        )
     }
 
     LaunchedEffect(profile.vaultChatId, state.pendingSharedUris) {
@@ -297,6 +361,7 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
     val canInterceptBack = state.selectedViewerFile != null ||
         showTelegramConnectSheet ||
         state.isSelectionMode ||
+        state.selectedPhotoIds.isNotEmpty() ||
         state.searchQuery.isNotEmpty() ||
         (state.selectedTab == DriveTab.DRIVE && state.currentFolderId != null) ||
         state.selectedTab != DriveTab.DRIVE
@@ -306,6 +371,7 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
             state.selectedViewerFile != null -> viewModel.closeViewer()
             showTelegramConnectSheet -> showTelegramConnectSheet = false
             state.isSelectionMode -> viewModel.clearSelection()
+            state.selectedPhotoIds.isNotEmpty() -> viewModel.clearPhotoSelection()
             state.searchQuery.isNotEmpty() -> viewModel.setSearchQuery("")
             state.selectedTab == DriveTab.DRIVE && state.currentFolderId != null -> viewModel.navigateUpOneFolder()
             state.selectedTab != DriveTab.DRIVE -> viewModel.selectTab(DriveTab.DRIVE)
@@ -506,6 +572,7 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                                 onRestoreFolder = { viewModel.restoreFolder(it) },
                                 onDeleteFolderForever = { viewModel.deleteFolderForever(it) },
                                 onOpenFile = { viewModel.openFileInViewer(it) },
+                                onDownloadFile = { viewModel.downloadVaultFilesToDevice(listOf(it)) },
                                 onRenameFile = { f, n -> viewModel.renameFile(f, n) },
                                 onMoveFile = { f, dest -> viewModel.moveFile(f, dest) },
                                 onToggleStarFile = { viewModel.toggleStarFile(it) },
@@ -526,6 +593,7 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                                 onSelectAll = { viewModel.selectAllVisible() },
                                 onClearSelection = { viewModel.clearSelection() },
                                 onBatchMoveFiles = { viewModel.batchMoveSelectedFiles(it) },
+                                onBatchDownloadFiles = { viewModel.downloadSelectedDriveFiles() },
                                 onBatchStar = { viewModel.batchStarSelected() },
                                 onBatchTrash = { viewModel.batchTrashSelected() },
                                 onBatchRestore = { viewModel.batchRestoreSelected() },
@@ -536,8 +604,13 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
 
                             DriveTab.PHOTOS -> PhotosTimelineScreen(
                                 mediaFiles = state.allPhotosAndVideos,
+                                selectedPhotoIds = state.selectedPhotoIds,
                                 loadThumbBytes = { viewModel.loadThumbBytes(it) },
                                 onOpenFile = { viewModel.openFileInViewer(it) },
+                                onToggleSelectPhoto = { viewModel.togglePhotoSelection(it) },
+                                onSelectAllPhotos = { viewModel.selectAllPhotos() },
+                                onClearPhotoSelection = { viewModel.clearPhotoSelection() },
+                                onDownloadSelectedPhotos = { viewModel.downloadSelectedPhotos() },
                                 onScanFreeUpSpace = { viewModel.scanReclaimableSpace() }
                             )
 
@@ -556,6 +629,7 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                                 onSetStealthAlias = { viewModel.setStealthLauncherAlias(it) },
                                 onToggleBiometrics = { act, en -> viewModel.toggleBiometrics(act, en) },
                                 onChangeMasterPassword = { oldPw, newPw -> viewModel.changeMasterPassword(oldPw, newPw) },
+                                onRegenerateRecoveryCode = { viewModel.regenerateRecoveryCode() },
                                 onConfigureDuressPassword = { viewModel.configureDuressPassword(it) },
                                 onDisableDuressPassword = { viewModel.disableDuressPassword() },
                                 onUpdateSecurityPrefs = { sec, mins -> viewModel.updateSecurityPrefs(sec, mins) },
@@ -600,6 +674,7 @@ private fun ZubroDriveRoot(viewModel: MainViewModel) {
                 onToggleKeepOffline = { viewModel.toggleKeepOffline(it) },
                 onExportSharePack = { pendingSharePackFiles = listOf(it) },
                 onClose = { viewModel.closeViewer() },
+            onDownloadFile = { viewModel.downloadVaultFilesToDevice(listOf(it)) },
                 onExportToDownloads = { f, local -> viewModel.exportDecryptedToDownloads(f, local) },
                 onShareFile = { f, local -> viewModel.shareDecryptedFile(f, local) }
             )

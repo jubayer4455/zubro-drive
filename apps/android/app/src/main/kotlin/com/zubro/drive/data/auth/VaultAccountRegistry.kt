@@ -9,8 +9,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.security.SecureRandom
 import java.util.UUID
 import javax.crypto.Cipher
+
+data class CreatedVaultAccount(
+    val profile: VaultProfile,
+    val rootKey: ByteArray,
+    val recoveryCode: String
+)
 
 @Serializable
 data class VaultProfile(
@@ -42,6 +49,9 @@ data class VaultProfile(
     val duressCheckMacB64: String = "",
     val duressLinkedVaultId: String = "",
     val isHiddenDecoy: Boolean = false,
+    val recoveryKeyEnabled: Boolean = false,
+    val recoverySaltB64: String = "",
+    val recoveryWrappedRootKeyB64: String = "",
     val customTdDbKeyWrappedB64: String = "",
     val importedFileKeysWrappedB64: Map<String, String> = emptyMap(),
     val createdAtMs: Long = System.currentTimeMillis(),
@@ -121,6 +131,15 @@ class VaultAccountRegistry(private val context: Context) {
         listAccounts(includeHiddenDecoys = true).firstOrNull { it.vaultId == vaultId }
 
     @Synchronized
+    fun findAccountByUsername(username: String): VaultProfile? {
+        val clean = username.trim().lowercase().removePrefix("@")
+        if (clean.isBlank()) return null
+        return listAccounts(includeHiddenDecoys = false).firstOrNull {
+            it.username.equals(clean, ignoreCase = true)
+        }
+    }
+
+    @Synchronized
     fun createAccount(
         username: String,
         displayName: String,
@@ -130,6 +149,28 @@ class VaultAccountRegistry(private val context: Context) {
         defaultApiHash: String = "",
         isHiddenDecoy: Boolean = false
     ): Pair<VaultProfile, ByteArray> {
+        val created = createAccountWithRecovery(
+            username = username,
+            displayName = displayName,
+            password = password,
+            passwordHint = passwordHint,
+            defaultApiId = defaultApiId,
+            defaultApiHash = defaultApiHash,
+            isHiddenDecoy = isHiddenDecoy
+        )
+        return created.profile to created.rootKey
+    }
+
+    @Synchronized
+    fun createAccountWithRecovery(
+        username: String,
+        displayName: String,
+        password: CharArray,
+        passwordHint: String = "",
+        defaultApiId: Int = 0,
+        defaultApiHash: String = "",
+        isHiddenDecoy: Boolean = false
+    ): CreatedVaultAccount {
         val cleanUsername = username.trim().lowercase().replace(Regex("[^a-z0-9._-]"), "")
         require(cleanUsername.length >= 3) { "Username must be at least 3 characters (a-z, 0-9, ., _, -)" }
         require(password.size >= 8) { "Master password must be at least 8 characters" }
@@ -154,6 +195,14 @@ class VaultAccountRegistry(private val context: Context) {
         }
         val keyCheckMac = VaultCrypto.computeKeyCheckMac(rootKey)
 
+        val (recoveryCode, recoverySaltB64, recoveryWrappedB64) = if (!isHiddenDecoy) {
+            val code = generateRecoveryKeyCode()
+            val (rs, rw) = wrapRootKeyWithRecoveryCode(vaultId, rootKey, code)
+            Triple(code, rs, rw)
+        } else {
+            Triple("", "", "")
+        }
+
         val metaKey = VaultCrypto.deriveSubKey(rootKey, "metadata_v1")
         val (depPub, depPriv) = VaultCrypto.generateDepositKeyPair()
         val wrappedDepPriv = VaultCrypto.encryptBytes(
@@ -175,12 +224,15 @@ class VaultAccountRegistry(private val context: Context) {
             telegramApiHash = defaultApiHash,
             depositPublicKeyB64 = depPub,
             wrappedDepositPrivateKeyB64 = VaultCrypto.androidBase64Encode(wrappedDepPriv),
-            isHiddenDecoy = isHiddenDecoy
+            isHiddenDecoy = isHiddenDecoy,
+            recoveryKeyEnabled = !isHiddenDecoy,
+            recoverySaltB64 = recoverySaltB64,
+            recoveryWrappedRootKeyB64 = recoveryWrappedB64
         )
 
         File(context.filesDir, "vaults/$vaultId").mkdirs()
         saveAccounts(existing + profile)
-        return profile to rootKey
+        return CreatedVaultAccount(profile = profile, rootKey = rootKey, recoveryCode = recoveryCode)
     }
 
     /**
@@ -324,6 +376,78 @@ class VaultAccountRegistry(private val context: Context) {
     }
 
     @Synchronized
+    fun resetPasswordWithBiometricRootKey(
+        vaultId: String,
+        rootKey: ByteArray,
+        newPassword: CharArray
+    ): VaultProfile {
+        require(newPassword.size >= 8) { "New password must be at least 8 characters" }
+        val profile = getAccount(vaultId) ?: throw IllegalStateException("Vault account not found")
+        val expectedMac = VaultCrypto.androidBase64Decode(profile.keyCheckMacB64)
+        val actualMac = VaultCrypto.computeKeyCheckMac(rootKey)
+        if (!VaultCrypto.constantTimeEquals(actualMac, expectedMac)) {
+            throw SecurityException("Vault key verification failed")
+        }
+        val newSalt = VaultCrypto.randomBytes(16)
+        val newWrappingKey = VaultCrypto.deriveMasterKey(newPassword, newSalt)
+        return try {
+            val rewrapped = VaultCrypto.encryptBytes(
+                key = newWrappingKey,
+                plaintext = rootKey,
+                aad = "ZUBRO_VRK:${profile.vaultId}".toByteArray(Charsets.UTF_8)
+            )
+            val updated = profile.copy(
+                saltB64 = VaultCrypto.androidBase64Encode(newSalt),
+                wrappedRootKeyByPasswordB64 = VaultCrypto.androidBase64Encode(rewrapped)
+            )
+            updateAccount(updated)
+            updated
+        } finally {
+            newWrappingKey.fill(0)
+        }
+    }
+
+    @Synchronized
+    fun resetPasswordWithRecoveryCode(
+        vaultId: String,
+        recoveryCode: String,
+        newPassword: CharArray
+    ): Pair<VaultProfile, ByteArray> {
+        require(newPassword.size >= 8) { "New password must be at least 8 characters" }
+        val profile = getAccount(vaultId) ?: throw IllegalStateException("Vault account not found")
+        require(profile.recoveryKeyEnabled && profile.recoverySaltB64.isNotBlank() && profile.recoveryWrappedRootKeyB64.isNotBlank()) {
+            "No recovery key is configured for @${profile.username}"
+        }
+        val rootKey = unwrapRootKeyWithRecoveryCode(
+            vaultId = profile.vaultId,
+            recoverySaltB64 = profile.recoverySaltB64,
+            wrappedRootKeyB64 = profile.recoveryWrappedRootKeyB64,
+            recoveryCode = recoveryCode
+        )
+        val expectedMac = VaultCrypto.androidBase64Decode(profile.keyCheckMacB64)
+        if (!VaultCrypto.constantTimeEquals(VaultCrypto.computeKeyCheckMac(rootKey), expectedMac)) {
+            rootKey.fill(0)
+            throw SecurityException("Recovery key verification failed")
+        }
+        val updated = resetPasswordWithBiometricRootKey(vaultId, rootKey, newPassword)
+        return updated to rootKey
+    }
+
+    @Synchronized
+    fun regenerateRecoveryCode(vaultId: String, currentRootKey: ByteArray): Pair<VaultProfile, String> {
+        val profile = getAccount(vaultId) ?: throw IllegalStateException("Vault account not found")
+        val newCode = generateRecoveryKeyCode()
+        val (rSaltB64, rWrappedB64) = wrapRootKeyWithRecoveryCode(vaultId, currentRootKey, newCode)
+        val updated = profile.copy(
+            recoveryKeyEnabled = true,
+            recoverySaltB64 = rSaltB64,
+            recoveryWrappedRootKeyB64 = rWrappedB64
+        )
+        updateAccount(updated)
+        return updated to newCode
+    }
+
+    @Synchronized
     fun enableBiometrics(vaultId: String, rootKey: ByteArray, encryptCipher: Cipher): VaultProfile {
         val profile = getAccount(vaultId) ?: throw IllegalStateException("Account not found")
         val encryptedKey = encryptCipher.doFinal(rootKey)
@@ -419,7 +543,9 @@ class VaultAccountRegistry(private val context: Context) {
         telegramApiHash: String,
         vaultChatId: Long,
         vaultChatTitle: String,
-        customTdDbKey: ByteArray? = null
+        customTdDbKey: ByteArray? = null,
+        existingRecoverySaltB64: String = "",
+        existingRecoveryWrappedB64: String = ""
     ): VaultProfile {
         val cleanUsername = username.trim().lowercase().replace(Regex("[^a-z0-9._-]"), "")
             .ifBlank { "restored_${System.currentTimeMillis() % 10000}" }
@@ -440,7 +566,7 @@ class VaultAccountRegistry(private val context: Context) {
             wrappingKey.fill(0)
         }
         val metaKey = VaultCrypto.deriveSubKey(recoveredRootKey, "metadata_v1")
-        val wrappedTdDbKeyB64 = try {
+        try {
             val (depPub, depPriv) = VaultCrypto.generateDepositKeyPair()
             val wrappedDepPriv = VaultCrypto.encryptBytes(
                 key = metaKey,
@@ -470,7 +596,10 @@ class VaultAccountRegistry(private val context: Context) {
                 vaultChatTitle = vaultChatTitle,
                 depositPublicKeyB64 = depPub,
                 wrappedDepositPrivateKeyB64 = VaultCrypto.androidBase64Encode(wrappedDepPriv),
-                customTdDbKeyWrappedB64 = tdWrapped
+                customTdDbKeyWrappedB64 = tdWrapped,
+                recoveryKeyEnabled = existingRecoverySaltB64.isNotBlank() && existingRecoveryWrappedB64.isNotBlank(),
+                recoverySaltB64 = existingRecoverySaltB64,
+                recoveryWrappedRootKeyB64 = existingRecoveryWrappedB64
             )
             File(context.filesDir, "vaults/$vaultId").mkdirs()
             saveAccounts(existing + profile)
@@ -507,6 +636,67 @@ class VaultAccountRegistry(private val context: Context) {
         if (!tmp.renameTo(registryFile)) {
             registryFile.writeText(tmp.readText())
             tmp.delete()
+        }
+    }
+
+    companion object {
+        private const val RECOVERY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+        fun normalizeRecoveryCode(raw: String): String =
+            raw.uppercase().filter { it in RECOVERY_ALPHABET }
+
+        fun generateRecoveryKeyCode(): String {
+            val rnd = SecureRandom()
+            val raw = StringBuilder(20)
+            repeat(20) {
+                raw.append(RECOVERY_ALPHABET[rnd.nextInt(RECOVERY_ALPHABET.length)])
+            }
+            val groups = raw.toString().chunked(4).joinToString("-")
+            return "ZBR-$groups"
+        }
+
+        fun wrapRootKeyWithRecoveryCode(
+            aadVaultId: String,
+            rootKey: ByteArray,
+            recoveryCode: String
+        ): Pair<String, String> {
+            val normalized = normalizeRecoveryCode(recoveryCode)
+            require(normalized.length >= 16) { "Invalid recovery code" }
+            val salt = VaultCrypto.randomBytes(16)
+            val key = VaultCrypto.deriveMasterKey(normalized.toCharArray(), salt)
+            return try {
+                val wrapped = VaultCrypto.encryptBytes(
+                    key = key,
+                    plaintext = rootKey,
+                    aad = "ZUBRO_RECOVERY_CODE:$aadVaultId".toByteArray(Charsets.UTF_8)
+                )
+                VaultCrypto.androidBase64Encode(salt) to VaultCrypto.androidBase64Encode(wrapped)
+            } finally {
+                key.fill(0)
+            }
+        }
+
+        fun unwrapRootKeyWithRecoveryCode(
+            vaultId: String,
+            recoverySaltB64: String,
+            wrappedRootKeyB64: String,
+            recoveryCode: String
+        ): ByteArray {
+            val normalized = normalizeRecoveryCode(recoveryCode)
+            require(normalized.length >= 16) { "Enter your full recovery code (e.g. ZBR-XXXX-...)" }
+            val salt = VaultCrypto.androidBase64Decode(recoverySaltB64)
+            val key = VaultCrypto.deriveMasterKey(normalized.toCharArray(), salt)
+            return try {
+                VaultCrypto.decryptBytes(
+                    key = key,
+                    ivAndCiphertext = VaultCrypto.androidBase64Decode(wrappedRootKeyB64),
+                    aad = "ZUBRO_RECOVERY_CODE:$vaultId".toByteArray(Charsets.UTF_8)
+                )
+            } catch (_: Exception) {
+                throw SecurityException("Recovery code does not match this vault")
+            } finally {
+                key.fill(0)
+            }
         }
     }
 }

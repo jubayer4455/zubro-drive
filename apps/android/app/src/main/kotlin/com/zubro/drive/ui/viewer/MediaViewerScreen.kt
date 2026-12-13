@@ -100,6 +100,7 @@ fun MediaViewerScreen(
     onToggleKeepOffline: (VaultFile) -> Unit,
     onExportSharePack: (VaultFile) -> Unit,
     onClose: () -> Unit,
+    onDownloadFile: (VaultFile) -> Unit,
     onExportToDownloads: (VaultFile, File) -> Unit,
     onShareFile: (VaultFile, File) -> Unit
 ) {
@@ -152,10 +153,20 @@ fun MediaViewerScreen(
                         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "Next", tint = VaultTextPrimary)
                     }
                 }
-                if (decryptedLocalFile != null) {
-                    IconButton(onClick = { onExportToDownloads(file, decryptedLocalFile) }) {
-                        Icon(Icons.Outlined.Download, contentDescription = "Save to Downloads", tint = VaultTextPrimary)
+                if (file.chunks.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            if (decryptedLocalFile != null) {
+                                onExportToDownloads(file, decryptedLocalFile)
+                            } else {
+                                onDownloadFile(file)
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = "Download to Phone", tint = VaultTextPrimary)
                     }
+                }
+                if (decryptedLocalFile != null) {
                     IconButton(onClick = { onShareFile(file, decryptedLocalFile) }) {
                         Icon(Icons.Outlined.Share, contentDescription = "Share", tint = VaultTextPrimary)
                     }

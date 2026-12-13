@@ -21,7 +21,7 @@ import java.io.File
  */
 class VaultDatabase(
     context: Context,
-    private val vaultRootDir: File,
+    val vaultRootDir: File,
     private val metadataKey: ByteArray
 ) : SQLiteOpenHelper(
     context.applicationContext,
@@ -304,6 +304,13 @@ class VaultDatabase(
     @Synchronized
     fun findActiveBySha256(sha256: String): VaultFile? =
         _files.value.firstOrNull { !it.isTrashed && it.sha256 == sha256 }
+
+    @Synchronized
+    fun allActiveSha256Set(): HashSet<String> =
+        _files.value.asSequence()
+            .filter { !it.isTrashed && it.sha256.isNotBlank() }
+            .map { it.sha256 }
+            .toHashSet()
 
     @Synchronized
     fun deleteFolderPermanently(folderId: String) {

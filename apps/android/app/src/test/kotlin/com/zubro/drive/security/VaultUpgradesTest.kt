@@ -165,4 +165,60 @@ class VaultUpgradesTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `recovery code wrapping round-trips root key and inlineThumbsB64 persists in snapshot`() {
+        val code = com.zubro.drive.data.auth.VaultAccountRegistry.generateRecoveryKeyCode()
+        assertTrue(code.startsWith("ZBR-"))
+        val normalized = com.zubro.drive.data.auth.VaultAccountRegistry.normalizeRecoveryCode(" ${code.lowercase()} ")
+        assertFalse(normalized.contains("-"))
+        assertFalse(normalized.contains(" "))
+        assertTrue(normalized.length >= 16)
+
+        val rootKey = VaultCrypto.randomBytes(32)
+        val vaultId = "vault-rec-1"
+        val (rSaltB64, wrappedB64) = com.zubro.drive.data.auth.VaultAccountRegistry.wrapRootKeyWithRecoveryCode(
+            aadVaultId = vaultId,
+            rootKey = rootKey,
+            recoveryCode = code
+        )
+        val unwrapped = com.zubro.drive.data.auth.VaultAccountRegistry.unwrapRootKeyWithRecoveryCode(
+            vaultId = vaultId,
+            recoverySaltB64 = rSaltB64,
+            wrappedRootKeyB64 = wrappedB64,
+            recoveryCode = " ${code.lowercase().replace("-", " ")} "
+        )
+        assertArrayEquals(rootKey, unwrapped)
+
+        var wrongFailed = false
+        try {
+            com.zubro.drive.data.auth.VaultAccountRegistry.unwrapRootKeyWithRecoveryCode(
+                vaultId = vaultId,
+                recoverySaltB64 = rSaltB64,
+                wrappedRootKeyB64 = wrappedB64,
+                recoveryCode = "ZBR-AAAA-BBBB-CCCC-DDDD-EEEE"
+            )
+        } catch (e: Exception) {
+            if (e is SecurityException || e is java.security.GeneralSecurityException) {
+                wrongFailed = true
+            } else {
+                throw e
+            }
+        }
+        assertTrue(wrongFailed)
+
+        val snapshot = VaultIndexSnapshot(
+            vaultUsername = "jubayer",
+            vaultDisplayName = "Jubayer",
+            vaultChatId = -1001L,
+            vaultChatTitle = "Private",
+            folders = emptyList(),
+            files = emptyList(),
+            backupBuckets = emptyList(),
+            inlineThumbsB64 = mapOf("file-1" to "YWJj")
+        )
+        val encoded = json.encodeToString(snapshot)
+        val decoded = json.decodeFromString<VaultIndexSnapshot>(encoded)
+        assertEquals("YWJj", decoded.inlineThumbsB64["file-1"])
+    }
 }

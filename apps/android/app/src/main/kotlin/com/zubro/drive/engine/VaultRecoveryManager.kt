@@ -3,6 +3,7 @@ package com.zubro.drive.engine
 import com.zubro.drive.data.auth.VaultAccountRegistry
 import com.zubro.drive.data.auth.VaultProfile
 import com.zubro.drive.data.db.VaultDatabase
+import com.zubro.drive.data.db.VaultFile
 import com.zubro.drive.data.db.VaultIndexSnapshot
 import com.zubro.drive.security.ActiveVaultSession
 import com.zubro.drive.security.VaultCrypto
@@ -22,7 +23,16 @@ data class EncryptedRecoveryEnvelope(
     val vaultId: String = "",
     val saltB64: String,
     val wrappedRootKeyB64: String,
-    val encryptedSnapshotB64: String
+    val encryptedSnapshotB64: String,
+    val recoverySaltB64: String = "",
+    val wrappedRootKeyByRecoveryB64: String = ""
+)
+
+data class DecryptedRecoveryPackage(
+    val snapshot: VaultIndexSnapshot,
+    val rootKey: ByteArray,
+    val recoverySaltB64: String = "",
+    val recoveryWrappedRootKeyB64: String = ""
 )
 
 /**
@@ -43,8 +53,9 @@ object VaultRecoveryManager {
         db: VaultDatabase,
         masterPassword: CharArray? = null
     ): ByteArray {
+        val packedThumbs = packInlineThumbnails(session, db.files.value)
         val snapshot = VaultIndexSnapshot(
-            schemaVersion = 2,
+            schemaVersion = 3,
             vaultUsername = session.profile.username,
             vaultDisplayName = session.profile.displayName,
             vaultChatId = session.profile.vaultChatId,
@@ -54,7 +65,8 @@ object VaultRecoveryManager {
             notes = db.notes.value,
             backupBuckets = db.backupBuckets.value,
             sourceFileKeyFingerprint = session.primaryFileKeyId,
-            depositPrivateKeyB64 = session.depositPrivateKeyB64
+            depositPrivateKeyB64 = session.depositPrivateKeyB64,
+            inlineThumbsB64 = packedThumbs
         )
 
         val rawJsonBytes = json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
@@ -82,9 +94,12 @@ object VaultRecoveryManager {
                     )
                     EncryptedRecoveryEnvelope(
                         magic = "ZUBRODRIVE_RECOVERY_V1",
+                        vaultId = session.profile.vaultId,
                         saltB64 = VaultCrypto.androidBase64Encode(salt),
                         wrappedRootKeyB64 = VaultCrypto.androidBase64Encode(wrappedRootKey),
-                        encryptedSnapshotB64 = VaultCrypto.androidBase64Encode(encSnapshot)
+                        encryptedSnapshotB64 = VaultCrypto.androidBase64Encode(encSnapshot),
+                        recoverySaltB64 = session.profile.recoverySaltB64,
+                        wrappedRootKeyByRecoveryB64 = session.profile.recoveryWrappedRootKeyB64
                     )
                 } finally {
                     wrappingKey.fill(0)
@@ -95,7 +110,9 @@ object VaultRecoveryManager {
                     vaultId = session.profile.vaultId,
                     saltB64 = session.profile.saltB64,
                     wrappedRootKeyB64 = session.profile.wrappedRootKeyByPasswordB64,
-                    encryptedSnapshotB64 = VaultCrypto.androidBase64Encode(encSnapshot)
+                    encryptedSnapshotB64 = VaultCrypto.androidBase64Encode(encSnapshot),
+                    recoverySaltB64 = session.profile.recoverySaltB64,
+                    wrappedRootKeyByRecoveryB64 = session.profile.recoveryWrappedRootKeyB64
                 )
             }
             json.encodeToString(envelope).toByteArray(Charsets.UTF_8)
@@ -104,10 +121,31 @@ object VaultRecoveryManager {
         }
     }
 
-    fun decryptRecoveryEnvelopeBytes(
+    private fun packInlineThumbnails(session: ActiveVaultSession, files: List<VaultFile>): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        var totalChars = 0
+        val recentMedia = files
+            .asSequence()
+            .filter { !it.isTrashed && !it.localThumbFile.isNullOrBlank() }
+            .sortedByDescending { it.createdAtMs }
+            .take(120)
+        for (f in recentMedia) {
+            val thumbFile = File(session.thumbsDir, f.localThumbFile!!)
+            if (!thumbFile.exists()) continue
+            val len = thumbFile.length()
+            if (len <= 0L || len > 48_000L) continue
+            val b64 = VaultCrypto.androidBase64Encode(thumbFile.readBytes())
+            if (totalChars + b64.length > 1_200_000) break
+            result[f.id] = b64
+            totalChars += b64.length
+        }
+        return result
+    }
+
+    fun decryptRecoveryPackageWithPassword(
         envelopeBytes: ByteArray,
         masterPassword: CharArray
-    ): Pair<VaultIndexSnapshot, ByteArray> {
+    ): DecryptedRecoveryPackage {
         val envelope = json.decodeFromString<EncryptedRecoveryEnvelope>(
             envelopeBytes.toString(Charsets.UTF_8)
         )
@@ -131,16 +169,58 @@ object VaultRecoveryManager {
             wrappingKey.fill(0)
         }
 
+        val snapshot = decodeCompressedSnapshot(rootKey, envelope.encryptedSnapshotB64)
+        return DecryptedRecoveryPackage(
+            snapshot = snapshot,
+            rootKey = rootKey,
+            recoverySaltB64 = envelope.recoverySaltB64,
+            recoveryWrappedRootKeyB64 = envelope.wrappedRootKeyByRecoveryB64
+        )
+    }
+
+    fun decryptRecoveryPackageWithRecoveryCode(
+        envelopeBytes: ByteArray,
+        recoveryCode: String
+    ): DecryptedRecoveryPackage {
+        val envelope = json.decodeFromString<EncryptedRecoveryEnvelope>(
+            envelopeBytes.toString(Charsets.UTF_8)
+        )
+        require(envelope.vaultId.isNotBlank() && envelope.recoverySaltB64.isNotBlank() && envelope.wrappedRootKeyByRecoveryB64.isNotBlank()) {
+            "This backup does not include a recovery code wrapper"
+        }
+        val rootKey = VaultAccountRegistry.unwrapRootKeyWithRecoveryCode(
+            vaultId = envelope.vaultId,
+            recoverySaltB64 = envelope.recoverySaltB64,
+            wrappedRootKeyB64 = envelope.wrappedRootKeyByRecoveryB64,
+            recoveryCode = recoveryCode
+        )
+        val snapshot = decodeCompressedSnapshot(rootKey, envelope.encryptedSnapshotB64)
+        return DecryptedRecoveryPackage(
+            snapshot = snapshot,
+            rootKey = rootKey,
+            recoverySaltB64 = envelope.recoverySaltB64,
+            recoveryWrappedRootKeyB64 = envelope.wrappedRootKeyByRecoveryB64
+        )
+    }
+
+    private fun decodeCompressedSnapshot(rootKey: ByteArray, encryptedSnapshotB64: String): VaultIndexSnapshot {
         val compressed = VaultCrypto.decryptBytes(
             key = rootKey,
-            ivAndCiphertext = VaultCrypto.androidBase64Decode(envelope.encryptedSnapshotB64),
+            ivAndCiphertext = VaultCrypto.androidBase64Decode(encryptedSnapshotB64),
             aad = "ZUBRO_RECOVERY_SNAPSHOT".toByteArray(Charsets.UTF_8)
         )
         val rawJson = GZIPInputStream(ByteArrayInputStream(compressed)).use {
             it.readBytes().toString(Charsets.UTF_8)
         }
-        val snapshot = json.decodeFromString<VaultIndexSnapshot>(rawJson)
-        return snapshot to rootKey
+        return json.decodeFromString<VaultIndexSnapshot>(rawJson)
+    }
+
+    fun decryptRecoveryEnvelopeBytes(
+        envelopeBytes: ByteArray,
+        masterPassword: CharArray
+    ): Pair<VaultIndexSnapshot, ByteArray> {
+        val pkg = decryptRecoveryPackageWithPassword(envelopeBytes, masterPassword)
+        return pkg.snapshot to pkg.rootKey
     }
 
     suspend fun backupVaultIndexToTelegram(
@@ -171,9 +251,28 @@ object VaultRecoveryManager {
         chatId: Long,
         masterPassword: CharArray
     ): Pair<VaultIndexSnapshot, ByteArray> {
+        val pkg = restoreVaultPackageFromTelegram(repo, chatId, masterPassword)
+        return pkg.snapshot to pkg.rootKey
+    }
+
+    suspend fun restoreVaultPackageFromTelegram(
+        repo: TelegramVaultRepository,
+        chatId: Long,
+        masterPassword: CharArray
+    ): DecryptedRecoveryPackage {
         val indexFile = repo.findLatestVaultIndexFile(chatId)
             ?: throw IllegalStateException("No ZubroDrive Vault Index backup found in this channel")
-        return decryptRecoveryEnvelopeBytes(indexFile.readBytes(), masterPassword)
+        return decryptRecoveryPackageWithPassword(indexFile.readBytes(), masterPassword)
+    }
+
+    suspend fun recoverVaultPackageFromTelegramWithCode(
+        repo: TelegramVaultRepository,
+        chatId: Long,
+        recoveryCode: String
+    ): DecryptedRecoveryPackage {
+        val indexFile = repo.findLatestVaultIndexFile(chatId)
+            ?: throw IllegalStateException("No ZubroDrive Vault Index backup found in this channel")
+        return decryptRecoveryPackageWithRecoveryCode(indexFile.readBytes(), recoveryCode)
     }
 
     fun applyRecoveredSnapshotWithKeyring(
@@ -234,6 +333,18 @@ object VaultRecoveryManager {
         val taggedSnapshot = snapshot.copy(files = resolvedFiles)
 
         db.importSnapshot(taggedSnapshot)
+
+        if (snapshot.inlineThumbsB64.isNotEmpty()) {
+            val thumbsDir = File(db.vaultRootDir, "thumbs").apply { mkdirs() }
+            val fileById = taggedSnapshot.files.associateBy { it.id }
+            snapshot.inlineThumbsB64.forEach { (fileId, b64) ->
+                val targetName = fileById[fileId]?.localThumbFile ?: "$fileId.zdt"
+                val dest = File(thumbsDir, targetName)
+                if (!dest.exists()) {
+                    runCatching { dest.writeBytes(VaultCrypto.androidBase64Decode(b64)) }
+                }
+            }
+        }
 
         var profileWithKey = if (keyId != currentPrimaryFileKeyId) {
             registry.addImportedFileKey(

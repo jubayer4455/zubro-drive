@@ -126,6 +126,7 @@ object LockedDepositManager {
         val depositDir = File(vaultRoot, "sealed_deposits").apply { mkdirs() }
 
         for ((itemUri, _, bucketName) in candidates) {
+            if (bucketName.equals("ZubroDrive", ignoreCase = true)) continue
             val shaResult = runCatching {
                 context.contentResolver.openInputStream(itemUri)?.use { s -> VaultCrypto.sha256Hex(s) }
             }.getOrNull() ?: continue
@@ -251,14 +252,32 @@ object MediaAutoBackupScanner {
         context: Context,
         bucketIds: Set<String>,
         includeVideos: Boolean
-    ): List<Triple<Uri, String, String>> {
-        val items = mutableListOf<Triple<Uri, String, String>>()
+    ): List<Triple<Uri, String, String>> = queryMediaCandidates(context, bucketIds, includeVideos).map {
+        Triple(it.uri, it.bucketId, it.bucketName)
+    }
+
+    data class MediaCandidate(
+        val uri: Uri,
+        val bucketId: String,
+        val bucketName: String,
+        val sizeBytes: Long,
+        val dateModifiedSec: Long
+    )
+
+    private fun queryMediaCandidates(
+        context: Context,
+        bucketIds: Set<String>,
+        includeVideos: Boolean
+    ): List<MediaCandidate> {
+        val items = mutableListOf<MediaCandidate>()
         val mediaUri = MediaStore.Files.getContentUri("external")
         val projection = arrayOf(
             MediaStore.Files.FileColumns._ID,
             MediaStore.Files.FileColumns.BUCKET_ID,
             MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME,
-            MediaStore.Files.FileColumns.MEDIA_TYPE
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.DATE_MODIFIED
         )
         val selection = if (includeVideos) {
             "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
@@ -286,22 +305,76 @@ object MediaAutoBackupScanner {
                 val bIdCol = c.getColumnIndex(MediaStore.Files.FileColumns.BUCKET_ID)
                 val bNameCol = c.getColumnIndex(MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME)
                 val typeCol = c.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                val sizeCol = c.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+                val modCol = c.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
                 while (c.moveToNext()) {
                     val rowId = c.getLong(idCol)
                     val bId = c.getString(bIdCol) ?: continue
                     if (bId !in bucketIds) continue
                     val bName = c.getString(bNameCol) ?: "Media"
+                    if (bName.equals("ZubroDrive", ignoreCase = true)) continue
                     val mType = c.getInt(typeCol)
+                    val size = if (sizeCol >= 0) c.getLong(sizeCol) else 0L
+                    val modified = if (modCol >= 0) c.getLong(modCol) else 0L
                     val itemUri = if (mType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) {
                         ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, rowId)
                     } else {
                         ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, rowId)
                     }
-                    items += Triple(itemUri, bId, bName)
+                    items += MediaCandidate(
+                        uri = itemUri,
+                        bucketId = bId,
+                        bucketName = bName,
+                        sizeBytes = size,
+                        dateModifiedSec = modified
+                    )
                 }
             }
         }
         return items
+    }
+
+    private fun loadFingerprintCache(vaultRootDir: File): MutableMap<String, String> {
+        val file = File(vaultRootDir, "media_fingerprint_cache.tsv")
+        if (!file.exists()) return mutableMapOf()
+        val map = mutableMapOf<String, String>()
+        runCatching {
+            file.forEachLine { line ->
+                val idx = line.indexOf('\t')
+                if (idx > 0) {
+                    val key = line.substring(0, idx)
+                    val hash = line.substring(idx + 1).trim()
+                    if (key.isNotEmpty() && hash.isNotEmpty()) {
+                        map[key] = hash
+                    }
+                }
+            }
+        }
+        return map
+    }
+
+    private fun saveFingerprintCache(vaultRootDir: File, map: Map<String, String>) {
+        val trimmed = if (map.size > 10_000) {
+            map.entries.drop(map.size - 8_000).associate { it.key to it.value }
+        } else {
+            map
+        }
+        val file = File(vaultRootDir, "media_fingerprint_cache.tsv")
+        val tmp = File(vaultRootDir, "media_fingerprint_cache.tsv.tmp")
+        runCatching {
+            tmp.bufferedWriter().use { out ->
+                trimmed.forEach { (k, v) ->
+                    out.write(k)
+                    out.write("\t")
+                    out.write(v)
+                    out.newLine()
+                }
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        }
     }
 
     suspend fun runBackupPass(
@@ -320,34 +393,60 @@ object MediaAutoBackupScanner {
                 db.upsertFolder(it)
             }
 
-        val existingHashes = db.files.value.filterNot { it.isTrashed }.map { it.sha256 }.toHashSet()
-        val itemsToUpload = queryMediaItemsForBuckets(context, bucketIds, includeVideos)
+        val existingHashes = db.allActiveSha256Set()
+        val (activeUris, activeHashes) = engine.activeUploadUrisAndHashes()
+        existingHashes.addAll(activeHashes)
+
+        val candidates = queryMediaCandidates(context, bucketIds, includeVideos)
+        val fpCache = loadFingerprintCache(session.vaultRootDir)
+        var fpDirty = false
 
         var queued = 0
         val bucketFolders = mutableMapOf<String, VaultFolder>()
         val seenHashesFile = File(session.vaultRootDir, "seen_deposit_hashes.txt")
 
-        for ((itemUri, _, bucketName) in itemsToUpload) {
-            val hash = context.contentResolver.openInputStream(itemUri)?.use { stream ->
-                VaultCrypto.sha256Hex(stream).first
-            } ?: continue
+        for (candidate in candidates) {
+            val uriStr = candidate.uri.toString()
+            if (uriStr in activeUris) continue
+
+            val fpKey = "$uriStr|${candidate.sizeBytes}|${candidate.dateModifiedSec}"
+            val cachedHash = fpCache[fpKey]
+            val hash = if (cachedHash != null) {
+                cachedHash
+            } else {
+                val computed = context.contentResolver.openInputStream(candidate.uri)?.use { stream ->
+                    VaultCrypto.sha256Hex(stream).first
+                } ?: continue
+                fpCache[fpKey] = computed
+                fpDirty = true
+                computed
+            }
+
             if (hash in existingHashes) continue
 
-            val subFolder = bucketFolders.getOrPut(bucketName) {
+            val subFolder = bucketFolders.getOrPut(candidate.bucketName) {
                 db.folders.value.firstOrNull {
-                    !it.isTrashed && it.parentId == autoRoot.id && it.name == bucketName
+                    !it.isTrashed && it.parentId == autoRoot.id && it.name == candidate.bucketName
                 } ?: VaultFolder(
                     id = UUID.randomUUID().toString(),
                     parentId = autoRoot.id,
-                    name = bucketName
+                    name = candidate.bucketName
                 ).also { db.upsertFolder(it) }
             }
             existingHashes += hash
             if (session.profile.autoBackupWhileLockedEnabled) {
                 runCatching { seenHashesFile.appendText("$hash\n") }
             }
-            engine.enqueueUpload(itemUri, subFolder.id, sourceBucket = bucketName)
+            engine.enqueueUpload(
+                uri = candidate.uri,
+                targetFolderId = subFolder.id,
+                sourceBucket = candidate.bucketName,
+                precomputedSha256 = hash
+            )
             queued++
+        }
+        if (fpDirty) {
+            saveFingerprintCache(session.vaultRootDir, fpCache)
         }
         return@withContext queued
     }

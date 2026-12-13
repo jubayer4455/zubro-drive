@@ -164,7 +164,8 @@ data class VaultIndexSnapshot(
     val notes: List<EncryptedNote> = emptyList(),
     val backupBuckets: List<BackupBucketConfig>,
     val sourceFileKeyFingerprint: String = "",
-    val depositPrivateKeyB64: String = ""
+    val depositPrivateKeyB64: String = "",
+    val inlineThumbsB64: Map<String, String> = emptyMap()
 )
 
 @Serializable

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -84,6 +85,7 @@ fun VaultSettingsScreen(
     onSetStealthAlias: (StealthLauncherAlias) -> Unit,
     onToggleBiometrics: (FragmentActivity, Boolean) -> Unit,
     onChangeMasterPassword: (oldPw: String, newPw: String) -> Unit,
+    onRegenerateRecoveryCode: () -> Unit,
     onConfigureDuressPassword: (duressPw: String) -> Unit,
     onDisableDuressPassword: () -> Unit,
     onUpdateSecurityPrefs: (flagSecure: Boolean, autoLockMinutes: Int) -> Unit,
@@ -393,6 +395,19 @@ fun VaultSettingsScreen(
                 }
 
                 if (!state.isDecoyMode) {
+                    OutlinedButton(
+                        onClick = onRegenerateRecoveryCode,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, VaultBorder)
+                    ) {
+                        Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp), tint = VaultTextPrimary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (profile.recoveryKeyEnabled) "Regenerate Forgot-Password Recovery Key" else "Generate Recovery Key (ZBR-...)",
+                            color = VaultTextPrimary
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { showDuressDialog = true },
